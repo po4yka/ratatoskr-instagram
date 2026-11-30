@@ -633,3 +633,63 @@ fn resource(rule: &'static str) -> ArchiveError {
         rule,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Cursor, Write as _};
+
+    use zip::write::SimpleFileOptions;
+    use zip::{CompressionMethod, ZipArchive, ZipWriter};
+
+    use super::{ArchiveFailureClass, ArchiveLimits, inspect_archive, read_inspected_entry};
+
+    const PATH: &str = "your_instagram_activity/saved/saved_posts.json";
+
+    /// One honest deflated entry of 128 bytes.
+    fn honest_archive() -> Vec<u8> {
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        writer.start_file(PATH, options).expect("entry starts");
+        writer.write_all(&[b'x'; 128]).expect("entry writes");
+        writer.finish().expect("archive finishes").into_inner()
+    }
+
+    /// Reads the entry with read-time limits tighter than the inspected inventory.
+    ///
+    /// `zip` 9.x already refuses a read past the declared size, so a fixture cannot reach the
+    /// actual-byte counters. An inventory and read limits that differ do reach them.
+    fn read_rule(limits: ArchiveLimits) -> (ArchiveFailureClass, &'static str) {
+        let bytes = honest_archive();
+        let inventory = inspect_archive(&bytes, ArchiveLimits::default()).expect("inspected");
+        let mut archive = ZipArchive::new(Cursor::new(bytes)).expect("opened");
+        let refused =
+            read_inspected_entry(&mut archive, &inventory, PATH, limits).expect_err("refused");
+        (refused.class, refused.rule)
+    }
+
+    #[test]
+    fn actual_byte_counters_refuse_output_past_the_read_limits() {
+        let open = ArchiveLimits {
+            max_total_decompressed_bytes: 1_000,
+            max_entry_decompressed_bytes: 1_000,
+            max_compression_ratio: 1_000,
+            ..ArchiveLimits::default()
+        };
+        let entry = ArchiveLimits {
+            max_entry_decompressed_bytes: 32,
+            ..open
+        };
+        let total = ArchiveLimits {
+            max_total_decompressed_bytes: 32,
+            ..open
+        };
+        let ratio = ArchiveLimits {
+            max_compression_ratio: 2,
+            ..open
+        };
+        let limit = ArchiveFailureClass::ResourceLimit;
+        assert_eq!(read_rule(entry), (limit, "actual_entry_decompressed_bytes"));
+        assert_eq!(read_rule(total), (limit, "actual_total_decompressed_bytes"));
+        assert_eq!(read_rule(ratio), (limit, "actual_compression_ratio"));
+    }
+}

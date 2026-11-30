@@ -566,7 +566,7 @@ impl Database {
 }
 
 /// Lowercase hex encoding for content addresses.
-fn hex_encode(bytes: &[u8]) -> String {
+pub(crate) fn hex_encode(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
     let mut encoded = String::with_capacity(bytes.len() * 2);
     for byte in bytes {

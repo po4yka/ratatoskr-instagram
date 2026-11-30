@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use base64::Engine as _;
-use rand::RngCore as _;
+use rand::Rng as _;
 use secrecy::SecretString;
 use sha2::{Digest as _, Sha256};
 use time::OffsetDateTime;
@@ -465,7 +465,7 @@ async fn insert_raw_record(
 ) -> Result<Uuid, OAuthError> {
     let raw_record_id = Uuid::now_v7();
     let digest = Sha256::digest(body);
-    let blob_ref = format!("{digest:x}");
+    let blob_ref = crate::resolution::hex_encode(&digest);
     let byte_size = i64::try_from(body.len()).map_err(|_| OAuthError::Configuration)?;
     sqlx::query(
         "insert into instagram_archive.raw_records

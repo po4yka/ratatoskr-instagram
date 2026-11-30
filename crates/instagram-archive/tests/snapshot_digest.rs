@@ -237,7 +237,13 @@ async fn the_preimage_bytes_are_fixed() {
     let capture_id = captured_post(&test, Uuid::now_v7()).await;
     let published = facts(&test, capture_id).await;
 
-    let expected = format!("{:x}", sha2::Sha256::digest(GOLDEN_PREIMAGE.as_bytes()));
+    let expected: String = sha2::Sha256::digest(GOLDEN_PREIMAGE.as_bytes())
+        .iter()
+        .fold(String::new(), |mut hex, byte| {
+            use std::fmt::Write as _;
+            let _ = write!(hex, "{byte:02x}");
+            hex
+        });
     assert_eq!(
         published[0].source.content_digest.hex.to_string(),
         expected,

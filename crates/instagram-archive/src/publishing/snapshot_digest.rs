@@ -58,7 +58,7 @@ pub fn snapshot_content_digest(snapshot: &SocialSourceSnapshot) -> ContentDigest
         media: &snapshot.media,
     };
     let rendered = canonical_json(&preimage).expect("the digest preimage serializes");
-    let hex = format!("{:x}", sha2::Sha256::digest(rendered.as_bytes()));
+    let hex = crate::resolution::hex_encode(&sha2::Sha256::digest(rendered.as_bytes()));
     ContentDigest {
         algorithm: DigestAlgorithm::Sha256,
         hex: DigestHex::parse(&hex).expect("a SHA-256 hex rendering parses"),

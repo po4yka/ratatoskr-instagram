@@ -71,12 +71,13 @@ impl HttpPublicSurface {
         if endpoint.cannot_be_a_base() {
             return Err(PublicSurfaceError::InvalidEndpoint);
         }
-        let client = reqwest::Client::builder()
-            .redirect(Policy::none())
-            .connect_timeout(CONNECT_TIMEOUT)
-            .timeout(TOTAL_TIMEOUT)
-            .build()
-            .map_err(|_| PublicSurfaceError::Client)?;
+        let client = crate::http_client::build(|builder| {
+            builder
+                .redirect(Policy::none())
+                .connect_timeout(CONNECT_TIMEOUT)
+                .timeout(TOTAL_TIMEOUT)
+        })
+        .ok_or(PublicSurfaceError::Client)?;
         Ok(Self {
             client,
             endpoint,

@@ -6,7 +6,7 @@ use aes_gcm::{
     Aes256Gcm, Key, Nonce,
     aead::{Aead as _, KeyInit as _, Payload},
 };
-use rand::RngCore as _;
+use rand::Rng as _;
 use secrecy::ExposeSecret as _;
 use secrecy::SecretString;
 use uuid::Uuid;
@@ -95,13 +95,13 @@ impl CredentialKeyring {
             .keys
             .get(&self.current_version)
             .ok_or(CryptoError::UnknownKeyVersion)?;
-        let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key));
+        let cipher = Aes256Gcm::new(<&Key<Aes256Gcm>>::from(key));
         let mut nonce_bytes = [0_u8; NONCE_LEN];
         rand::rng().fill_bytes(&mut nonce_bytes);
         let aad = associated_data(binding);
         let ciphertext = cipher
             .encrypt(
-                Nonce::from_slice(&nonce_bytes),
+                <&Nonce<_>>::from(&nonce_bytes),
                 Payload {
                     msg: plaintext.expose_secret().as_bytes(),
                     aad: &aad,
@@ -146,11 +146,11 @@ impl CredentialKeyring {
         let Some((nonce_bytes, ciphertext)) = rest.split_first_chunk::<NONCE_LEN>() else {
             return Err(CryptoError::MalformedEnvelope);
         };
-        let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key));
+        let cipher = Aes256Gcm::new(<&Key<Aes256Gcm>>::from(key));
         let aad = associated_data(binding);
         let plaintext = cipher
             .decrypt(
-                Nonce::from_slice(nonce_bytes),
+                <&Nonce<_>>::from(nonce_bytes),
                 Payload {
                     msg: ciphertext,
                     aad: &aad,

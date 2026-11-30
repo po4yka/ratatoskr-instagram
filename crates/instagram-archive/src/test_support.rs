@@ -136,13 +136,10 @@ impl TestDatabase {
         // ICU here matches compose.yaml, CI, and every other repository in
         // the fleet that checks text ordering against this one.
         admin
-            .execute(
-                format!(
-                    r#"create database "{name}" template template0
+            .execute(sqlx::AssertSqlSafe(format!(
+                r#"create database "{name}" template template0
                        locale_provider icu icu_locale 'und-x-icu' encoding 'UTF8'"#
-                )
-                .as_str(),
-            )
+            )))
             .await
             .map_err(PersistenceError::Query)?;
         admin.close().await;
@@ -186,7 +183,10 @@ impl TestDatabase {
             .await
             .map_err(PersistenceError::Connect)?;
         admin
-            .execute(format!(r#"drop database if exists "{}" with (force)"#, self.name).as_str())
+            .execute(sqlx::AssertSqlSafe(format!(
+                r#"drop database if exists "{}" with (force)"#,
+                self.name
+            )))
             .await
             .map_err(PersistenceError::Query)?;
         admin.close().await;

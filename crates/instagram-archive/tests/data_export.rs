@@ -265,6 +265,23 @@ fn forge_central_uncompressed_size(mut archive: Vec<u8>, size: u32) -> Vec<u8> {
     archive
 }
 
+/// Writes `size` into the uncompressed-size field of the first local file header.
+///
+/// With [`forge_central_uncompressed_size`] this makes a forgery that both headers agree on, so
+/// the `zip` header-consistency check passes and only the actual emitted bytes reveal it.
+fn forge_local_uncompressed_size(mut archive: Vec<u8>, size: u32) -> Vec<u8> {
+    let signature = [0x50, 0x4b, 0x03, 0x04];
+    let position = archive
+        .windows(signature.len())
+        .position(|window| window == signature)
+        .expect("local entry header exists");
+    archive
+        .get_mut(position + 22..position + 26)
+        .expect("local size field exists")
+        .copy_from_slice(&size.to_le_bytes());
+    archive
+}
+
 fn set_local_encryption_flag(mut archive: Vec<u8>) -> Vec<u8> {
     let signature = [0x50, 0x4b, 0x03, 0x04];
     let position = archive
@@ -415,7 +432,7 @@ fn declared_and_actual_decompressed_limits_are_exact() {
         .expect("exact actual decompressed boundary is accepted");
     assert_eq!(emitted, body);
 
-    let forged = forge_central_uncompressed_size(honest, 1);
+    let forged = forge_local_uncompressed_size(forge_central_uncompressed_size(honest, 1), 1);
     inspect_archive(
         &forged,
         ArchiveLimits {
@@ -437,8 +454,23 @@ fn declared_and_actual_decompressed_limits_are_exact() {
         },
     )
     .expect_err("actual emitted bytes must enforce the same exact boundary");
-    assert_eq!(refused.class, ArchiveFailureClass::ResourceLimit);
-    assert_eq!(refused.rule, "actual_entry_decompressed_bytes");
+    // `zip` 9.x fails a read that passes the declared uncompressed size (zip-rs/zip2#1022), so
+    // the forged entry is refused as a read error before it emits a byte past the declared size.
+    // The actual-byte counter in `read_inspected_entry` stays as the second guard.
+    assert_eq!(refused.class, ArchiveFailureClass::Malformed);
+    assert_eq!(refused.rule, "entry_read");
+}
+
+#[test]
+fn central_size_that_disagrees_with_the_local_header_is_malformed() {
+    let path = "your_instagram_activity/saved/saved_posts.json";
+    let honest = data_export_zip(&[(path, &[b'x'; 128])], CompressionMethod::Deflated)
+        .expect("bounded deflated ZIP builds");
+    let forged = forge_central_uncompressed_size(honest, 1);
+    let refused = read_archive_entry(&forged, path, ArchiveLimits::default())
+        .expect_err("a central directory that disagrees with the local header is refused");
+    assert_eq!(refused.class, ArchiveFailureClass::Malformed);
+    assert_eq!(refused.rule, "entry_read");
 }
 
 #[test]

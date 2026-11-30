@@ -554,7 +554,7 @@ async fn insert_permission_evidence(
     }))
     .map_err(|_| AccountLifecycleError::Unavailable)?;
     let digest = Sha256::digest(&body);
-    let blob_ref = format!("{digest:x}");
+    let blob_ref = crate::resolution::hex_encode(&digest);
     let byte_size = i64::try_from(body.len()).map_err(|_| AccountLifecycleError::Unavailable)?;
     let raw_record_id = Uuid::now_v7();
     sqlx::query(

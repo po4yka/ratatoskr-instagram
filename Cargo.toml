@@ -26,10 +26,10 @@ ratatoskr-error-contracts  = { git = "https://github.com/po4yka/ratatoskr-contra
 ratatoskr-operation-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "1756034314a15d3a83d5c7d15b172da502990e98" }
 
 # ---- async runtime and HTTP ----
-tokio      = { version = "1.53.1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio      = { version = "1.54.1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 axum       = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
-async-nats = "0.50.0"
-futures-util = "0.3.32"
+async-nats = "0.53.0"
+futures-util = "0.3.34"
 tower      = { version = "0.5.3", features = ["util"] }
 http-body-util = "0.1.5"
 
@@ -37,7 +37,7 @@ http-body-util = "0.1.5"
 # No `migrate` feature: the schema is one file, `include_str!`d into the binary by
 # `ratatoskr-instagram-archive`, so a deployment cannot drift from its schema and there is no
 # ledger to record.
-sqlx = { version = "0.8.6", default-features = false, features = [
+sqlx = { version = "0.9.1", default-features = false, features = [
     "runtime-tokio",
     "tls-rustls-ring",
     "postgres",
@@ -48,12 +48,18 @@ sqlx = { version = "0.8.6", default-features = false, features = [
 
 # ---- configuration and secrets ----
 secrecy = "0.10.3"
-aes-gcm = "0.10.3"
-base64 = "0.22.1"
-rand = "0.9.5"
+aes-gcm = "0.11.1"
+base64 = "0.23.1"
+rand = "0.10.4"
 
 # ---- official provider HTTP ----
-reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls", "json"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "json", "form"] }
+
+# reqwest 0.13 uses `rustls-no-provider` and gets a complete rustls configuration from the
+# archive crate: the ring provider and the bundled webpki roots, as reqwest 0.12 `rustls-tls` had.
+# No aws-lc-rs: its OpenSSL licence is not in deny.toml.
+rustls       = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1.0.12"
 
 # ---- telemetry ----
 tracing                     = "0.1.44"
@@ -65,20 +71,20 @@ metrics-exporter-prometheus = { version = "0.18.3", default-features = false }
 # `v7` because ratatoskr-contracts mints UUIDv7 for internally minted identity, and the database
 # stores the same bytes; schema.sql deliberately carries no id DEFAULT that could produce v4.
 # `v5` derives the stable per-(owner, permalink) social_source_id without storing it.
-uuid = { version = "1.24.1", features = ["v5", "v7", "serde"] }
+uuid = { version = "1.29.3", features = ["v5", "v7", "serde"] }
 
 # ---- serialization and errors ----
 serde      = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
-thiserror  = "2.0.20"
+thiserror  = "2.0.21"
 
 # ---- content addressing ----
 # SHA-256 over preserved raw payloads; `blob_ref` carries its lowercase hex.
-sha2 = "0.10.9"
-zip = { version = "9.0.0", default-features = false, features = ["deflate"] }
+sha2 = "0.11.2"
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 
 # ---- property testing for hostile inputs ----
-proptest = "1.11.0"
+proptest = "1.12.0"
 
 # ---- HTTP test doubles ----
 wiremock = "0.6.5"

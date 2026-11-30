@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::pin::Pin;
 
+use reqwest::redirect::Policy;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
@@ -188,11 +189,9 @@ impl ReqwestOAuthCodeRelay {
         timeout: std::time::Duration,
         max_response_bytes: usize,
     ) -> Result<Self, RelayError> {
-        let client = reqwest::Client::builder()
-            .timeout(timeout)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|_| RelayError::ResponseRefused)?;
+        let client =
+            crate::http_client::build(|builder| builder.timeout(timeout).redirect(Policy::none()))
+                .ok_or(RelayError::ResponseRefused)?;
         Ok(Self {
             client,
             claim_url,
@@ -329,12 +328,13 @@ impl ReqwestInstagramProvider {
         request_timeout: std::time::Duration,
         max_response_bytes: usize,
     ) -> Result<Self, ProviderError> {
-        let client = reqwest::Client::builder()
-            .connect_timeout(connect_timeout)
-            .timeout(request_timeout)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|_| refused(ProviderFailureClass::Validation, None))?;
+        let client = crate::http_client::build(|builder| {
+            builder
+                .connect_timeout(connect_timeout)
+                .timeout(request_timeout)
+                .redirect(Policy::none())
+        })
+        .ok_or_else(|| refused(ProviderFailureClass::Validation, None))?;
         let code_exchange_endpoint = reqwest::Url::parse(CODE_EXCHANGE_ENDPOINT)
             .map_err(|_| refused(ProviderFailureClass::Validation, None))?;
         let graph_origin = reqwest::Url::parse(GRAPH_API_ORIGIN)
@@ -364,10 +364,8 @@ impl ReqwestInstagramProvider {
         graph_origin: reqwest::Url,
         max_response_bytes: usize,
     ) -> Result<Self, ProviderError> {
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|_| refused(ProviderFailureClass::Validation, None))?;
+        let client = crate::http_client::build(|builder| builder.redirect(Policy::none()))
+            .ok_or_else(|| refused(ProviderFailureClass::Validation, None))?;
         Ok(Self {
             client,
             client_id,

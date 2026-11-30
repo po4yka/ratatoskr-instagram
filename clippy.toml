@@ -12,6 +12,13 @@ allow-indexing-slicing-in-tests = true
 disallowed-methods = [
   { path = "std::env::var",    reason = "configuration is read only by ratatoskr_instagram_archive::config" },
   { path = "std::env::var_os", reason = "configuration is read only by ratatoskr_instagram_archive::config" },
+  # reqwest 0.13 with `rustls-no-provider` panics when it builds a TLS client without a rustls
+  # configuration. Every client starts from the archive crate's http_client::build.
+  # `reqwest::Client::default()` has the same defect and cannot be listed here precisely.
+  { path = "reqwest::Client::new",        reason = "build clients through http_client::build, which sets the TLS configuration" },
+  { path = "reqwest::Client::builder",    reason = "build clients through http_client::build, which sets the TLS configuration" },
+  { path = "reqwest::ClientBuilder::new", reason = "build clients through http_client::build, which sets the TLS configuration" },
+  { path = "reqwest::get",                reason = "build clients through http_client::build, which sets the TLS configuration" },
 ]
 
 too-many-lines-threshold = 100

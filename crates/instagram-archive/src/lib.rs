@@ -35,6 +35,8 @@ pub mod data_export;
 pub mod data_export_reprocessing;
 /// The owned `PostgreSQL` pool and the embedded `instagram_archive` schema.
 pub mod database;
+/// The shared `reqwest` client builder and its TLS crypto provider.
+mod http_client;
 /// Provider-media retention policy, verified archival, and blob cleanup.
 pub mod media_retention;
 /// Owner-bound OAuth begin and callback completion.

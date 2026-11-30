@@ -131,10 +131,12 @@ async fn read_revision(
     reason = "integration-test helper: an unanswered count fails the test"
 )]
 async fn table_count(database: &ratatoskr_instagram_archive::Database, table: &str) -> i64 {
-    sqlx::query_scalar(&format!("select count(*) from instagram_archive.{table}"))
-        .fetch_one(database.pool())
-        .await
-        .expect("the count query must answer")
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "select count(*) from instagram_archive.{table}"
+    )))
+    .fetch_one(database.pool())
+    .await
+    .expect("the count query must answer")
 }
 
 /// Resolves once and returns the stored resolution, failing the test otherwise.
