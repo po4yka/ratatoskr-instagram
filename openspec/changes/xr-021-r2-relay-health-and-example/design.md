@@ -20,4 +20,4 @@ The contracts are fixed in XR-021 CONTRACTS.md (R2-03, R2-04, R2-10) and are not
 
 ### Test broker with authorization
 
-`tests/nats_transport.rs` spawns its own `nats-server` with an authorization block that gives the Instagram user a publish allowlist, runs the relay loop against it, and reloads the configuration (SIGHUP) to restore the omitted subject. CI extracts the `nats-server` binary from the pinned `nats:2-alpine` image the gate already runs, so no new image or download is introduced. A missing binary fails the test.
+`tests/nats_transport.rs` spawns its own `nats-server` with an authorization block that gives the Instagram user a publish allowlist, runs the relay loop against it, and reloads the configuration (SIGHUP) to restore the omitted subject. CI extracts the `nats-server` binary from the pinned `nats:2.15.3-alpine` image the gate already runs, so no new image or download is introduced. A missing binary fails the test.

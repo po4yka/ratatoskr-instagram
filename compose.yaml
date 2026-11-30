@@ -10,14 +10,14 @@
 # A bare `nats -js` accepts any publish; the deployed ACL is platform/deploy/nats/ratatoskr.conf.
 services:
   nats:
-    image: nats:2-alpine@sha256:d4ac35882ac65aff236cd65b9d3fa4d24332c681e1a85f94eedccd3cdd65b1da
+    image: nats:2.15.3-alpine@sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a
     container_name: ratatoskr-instagram-nats
     command: ["-js"]
     ports:
       - "127.0.0.1:14225:4222"
 
   postgres:
-    image: postgres:17
+    image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
     container_name: ratatoskr-instagram-postgres
     environment:
       POSTGRES_USER: instagram
