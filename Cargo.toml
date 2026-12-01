@@ -80,7 +80,7 @@ thiserror  = "2.0.21"
 
 # ---- content addressing ----
 # SHA-256 over preserved raw payloads; `blob_ref` carries its lowercase hex.
-sha2 = "0.11.2"
+sha2 = "0.11.3"
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 
 # ---- property testing for hostile inputs ----
