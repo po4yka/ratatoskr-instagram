@@ -37,7 +37,7 @@ uuid.workspace = true
 [dev-dependencies]
 http-body-util.workspace = true
 metrics-exporter-prometheus.workspace = true
-nkeys = "0.4.5"
+nkeys = "0.6.0"
 ratatoskr-instagram-archive = { path = "../../crates/instagram-archive", features = ["test-support"] }
 serde_json.workspace = true
 sqlx.workspace = true

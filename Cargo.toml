@@ -19,14 +19,14 @@ ratatoskr-instagram-archive         = { version = "=0.1.0", path = "crates/insta
 # Interim sanctioned form per ratatoskr-contracts README: a Cargo git dependency pinned to a
 # full commit SHA over https. The pin is the rev, not the transport; milestone 10 of the
 # contracts repository replaces it with a published version requirement.
-ratatoskr-social-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "6d0c927a2c21e54f93b2d293c809460d7119320f" }
-ratatoskr-event-envelope   = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "6d0c927a2c21e54f93b2d293c809460d7119320f" }
-ratatoskr-identifiers      = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "6d0c927a2c21e54f93b2d293c809460d7119320f" }
-ratatoskr-error-contracts  = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "6d0c927a2c21e54f93b2d293c809460d7119320f" }
-ratatoskr-operation-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "6d0c927a2c21e54f93b2d293c809460d7119320f" }
+ratatoskr-social-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "a742aed1a60762d87cd07be516c56dd34564e0d2" }
+ratatoskr-event-envelope   = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "a742aed1a60762d87cd07be516c56dd34564e0d2" }
+ratatoskr-identifiers      = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "a742aed1a60762d87cd07be516c56dd34564e0d2" }
+ratatoskr-error-contracts  = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "a742aed1a60762d87cd07be516c56dd34564e0d2" }
+ratatoskr-operation-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "a742aed1a60762d87cd07be516c56dd34564e0d2" }
 
 # ---- async runtime and HTTP ----
-tokio      = { version = "1.54.1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio      = { version = "1.54.2", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 axum       = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
 async-nats = "0.53.0"
 futures-util = "0.3.34"
@@ -50,7 +50,7 @@ sqlx = { version = "0.9.1", default-features = false, features = [
 secrecy = "0.10.3"
 aes-gcm = "0.11.1"
 base64 = "0.23.1"
-rand = "0.10.4"
+rand = "0.10.5"
 
 # ---- official provider HTTP ----
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "json", "form"] }
@@ -58,14 +58,15 @@ reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no
 # reqwest 0.13 uses `rustls-no-provider` and gets a complete rustls configuration from the
 # archive crate: the ring provider and the bundled webpki roots, as reqwest 0.12 `rustls-tls` had.
 # No aws-lc-rs: its OpenSSL licence is not in deny.toml.
-rustls       = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+# Held at 0.23.47: 0.23.48+ deprecates `rustls::crypto::ring::default_provider`; the fleet aws-lc-rs decision is pending.
+rustls       = { version = "=0.23.47", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "1.0.12"
 
 # ---- telemetry ----
-tracing                     = "0.1.44"
-tracing-subscriber          = { version = "0.3.23", default-features = false, features = ["std", "registry", "env-filter", "fmt", "json"] }
-metrics                     = "0.24.6"
-metrics-exporter-prometheus = { version = "0.18.3", default-features = false }
+tracing                     = "0.1.45"
+tracing-subscriber          = { version = "0.3.24", default-features = false, features = ["std", "registry", "env-filter", "fmt", "json"] }
+metrics                     = "0.25.1"
+metrics-exporter-prometheus = { version = "0.19.0", default-features = false }
 
 # ---- identifiers ----
 # `v7` because ratatoskr-contracts mints UUIDv7 for internally minted identity, and the database
@@ -74,7 +75,7 @@ metrics-exporter-prometheus = { version = "0.18.3", default-features = false }
 uuid = { version = "1.29.3", features = ["v5", "v7", "serde"] }
 
 # ---- serialization and errors ----
-serde      = { version = "1.0.229", features = ["derive"] }
+serde      = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 thiserror  = "2.0.21"
 
