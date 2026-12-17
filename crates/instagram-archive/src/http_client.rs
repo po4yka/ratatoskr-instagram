@@ -1,10 +1,9 @@
 //! The one place that starts a `reqwest` client builder.
 //!
-//! `reqwest` 0.13 has no TLS feature that keeps the 0.12 `rustls-tls` behaviour. Its `rustls`
-//! feature brings `aws-lc-rs`, whose `OpenSSL` licence `deny.toml` does not allow. Its default
+//! `reqwest` 0.13 has no TLS feature that keeps the 0.12 `rustls-tls` behaviour. Its default
 //! verifier reads the host CA store when a client is built, so a host without a CA bundle would
 //! stop the service at startup. This module gives `reqwest` a complete rustls configuration
-//! instead: the `ring` provider and the bundled `webpki-roots` trust anchors, as in 0.12.
+//! instead: the `aws-lc-rs` provider and the bundled `webpki-roots` trust anchors.
 //! It installs no process-wide provider.
 
 use std::sync::Arc;
@@ -21,7 +20,7 @@ use std::sync::Arc;
 pub(crate) fn build(
     configure: impl FnOnce(reqwest::ClientBuilder) -> reqwest::ClientBuilder,
 ) -> Option<reqwest::Client> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let roots = rustls::RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
     };
