@@ -2,7 +2,7 @@
 
 This file holds the detailed rules that `AGENTS.md` points to. Read the section for the subsystem
 you change. `AGENTS.md` (Invariants) comes first when the two seem to differ. The specs under
-`openspec/specs/` state the behaviour that exists today; a rule here that no spec or code covers yet
+`docs/specs/` state the behaviour that exists today; a rule here that no spec or code covers yet
 still binds the change that adds the behaviour.
 
 ## Official account and OAuth
@@ -25,8 +25,8 @@ still binds the change that adds the behaviour.
 - Do not turn this service into a general Instagram or social automation product.
 
 Current behaviour:
-[`official-account-connection`](../openspec/specs/official-account-connection/spec.md) and
-[`own-media-sync`](../openspec/specs/own-media-sync/spec.md).
+[`official-account-connection`](specs/official-account-connection.md) and
+[`own-media-sync`](specs/own-media-sync.md).
 
 ## Explicit capture
 
@@ -43,8 +43,8 @@ Current behaviour:
 - Telegram is a declared client source, but intake refuses it (`UnsupportedClientSource`) until the
   shared contract has an acquisition method for it. Do not store it under another method.
 
-Current behaviour: [`capture-intake`](../openspec/specs/capture-intake/spec.md) and
-[`capability-model`](../openspec/specs/capability-model/spec.md).
+Current behaviour: [`capture-intake`](specs/capture-intake.md) and
+[`capability-model`](specs/capability-model.md).
 
 ## Public resolution and availability
 
@@ -61,8 +61,8 @@ Current behaviour: [`capture-intake`](../openspec/specs/capture-intake/spec.md) 
 - A user can attach a screenshot or a file. Store it as a user-uploaded artifact with its own
   provenance and access policy, and record the user's consent.
 
-Current behaviour: [`public-resolution`](../openspec/specs/public-resolution/spec.md) and
-[`re-resolution-jobs`](../openspec/specs/re-resolution-jobs/spec.md). The status vocabulary is in
+Current behaviour: [`public-resolution`](specs/public-resolution.md) and
+[`re-resolution-jobs`](specs/re-resolution-jobs.md). The status vocabulary is in
 [`CAPABILITY_MATRIX.md`](CAPABILITY_MATRIX.md#upstream-status-versus-preservation).
 
 ## Media
@@ -77,8 +77,8 @@ Current behaviour: [`public-resolution`](../openspec/specs/public-resolution/spe
 - Keep provider media apart from user-uploaded artifacts.
 - Report whether a record holds metadata only or complete media.
 
-Current behaviour: [`media-retention`](../openspec/specs/media-retention/spec.md) and
-[`privacy-deletion`](../openspec/specs/privacy-deletion/spec.md).
+Current behaviour: [`media-retention`](specs/media-retention.md) and
+[`privacy-deletion`](specs/privacy-deletion.md).
 
 ## Data Export
 
@@ -102,8 +102,8 @@ An archive is an untrusted, versioned input. Every import does these steps in or
   long they are kept.
 - A parser upgrade creates a versioned reprocessing run. It does not reinterpret old data silently.
 
-Current behaviour: [`data-export-import`](../openspec/specs/data-export-import/spec.md) and
-[`data-export-reprocessing`](../openspec/specs/data-export-reprocessing/spec.md). The archive
+Current behaviour: [`data-export-import`](specs/data-export-import.md) and
+[`data-export-reprocessing`](specs/data-export-reprocessing.md). The archive
 attacks and their controls are in [`THREAT_MODEL.md`](THREAT_MODEL.md).
 
 ## Identity and deduplication
@@ -141,8 +141,8 @@ attacks and their controls are in [`THREAT_MODEL.md`](THREAT_MODEL.md).
 The service consumes `social.capture.requested.v1` and `knowledge.deletion.acknowledged.v1`. It
 publishes `platform.operation.reported.v1`, `social.source.captured.v1`, `social.source.updated.v1`
 and `social.source.removed.v1`. Current behaviour:
-[`archive-schema`](../openspec/specs/archive-schema/spec.md),
-[`social-source-publishing`](../openspec/specs/social-source-publishing/spec.md) and the section
+[`archive-schema`](specs/archive-schema.md),
+[`social-source-publishing`](specs/social-source-publishing.md) and the section
 "Browser command consumer" of [`README.md`](../README.md#browser-command-consumer).
 
 ## Telemetry

@@ -21,16 +21,8 @@ Rust/Tokio (pinned by `rust-toolchain.toml` at 1.97.0), SQLx/PostgreSQL, axum, t
 
 ## Current validation
 
-The repository has two gates. The docs-only/OpenSpec gate stays unchanged:
-
-```bash
-git diff --check
-openspec validate --all --strict
-openspec validate --archived
-```
-
-`.github/workflows/openspec.yml` runs the two OpenSpec commands in CI; `.github/workflows/fleet.yml`
-keeps checking its invariants now that a manifest exists.
+A change to documents only needs `git diff --check`. `.github/workflows/fleet.yml` checks the shared
+files and the rules that are the same in every repository. A change to code needs the list below.
 
 ### Rust — also the CI gate
 
@@ -168,24 +160,14 @@ resolver (over a fake surface) and the JetStream relay against the isolated NATS
 
 Default tests use synthetic exports and no personal account credentials.
 
-## What a clone needs before you plan a change
+## After you clone
 
-A change is planned with OpenSpec, which is a CLI a clone installs for itself. Use the version
-`.github/workflows/openspec.yml` pins, so your terminal and the gate answer the same:
-
-```bash
-npm install --global @fission-ai/openspec@1.10.0
-```
-
-Cross-repository behaviour lives in a store, and registering one is per-machine state that no
-repository can turn on for you — the same kind of step as `git config core.hooksPath .githooks`:
+Turn on the pre-commit hook, which refuses a private key or a credential in a URL. Git cannot turn it on
+for you, so each clone does it once:
 
 ```bash
-git clone git@github.com:po4yka/ratatoskr-workspace.git <path>
-openspec store register <path> --id ratatoskr-workspace
+git config core.hooksPath .githooks
 ```
-
-`openspec doctor` reports whether both are in place.
 
 ## The Rust skills in this repository
 
