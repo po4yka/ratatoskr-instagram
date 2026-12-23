@@ -55,13 +55,15 @@ impl PublicSurface for Answer {
         clippy::expect_used,
         reason = "test fake: a poisoned script lock cannot be recovered"
     )]
-    async fn fetch(&self, _permalink: &CanonicalPermalink) -> SurfaceOutcome {
-        self.0
+    fn fetch(&self, _permalink: &CanonicalPermalink) -> impl Future<Output = SurfaceOutcome> {
+        let outcome = self
+            .0
             .lock()
             .expect("script lock")
             .front()
             .expect("the script holds one outcome")
-            .clone()
+            .clone();
+        std::future::ready(outcome)
     }
 }
 

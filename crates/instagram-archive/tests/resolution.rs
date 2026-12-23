@@ -65,10 +65,10 @@ impl PublicSurface for FakePublicSurface {
         clippy::expect_used,
         reason = "test fake: a poisoned script lock cannot be recovered"
     )]
-    async fn fetch(&self, _permalink: &CanonicalPermalink) -> SurfaceOutcome {
+    fn fetch(&self, _permalink: &CanonicalPermalink) -> impl Future<Output = SurfaceOutcome> {
         self.fetches.fetch_add(1, Ordering::Relaxed);
         let mut script = self.script.lock().expect("script lock");
-        if script.len() > 1 {
+        let outcome = if script.len() > 1 {
             script
                 .pop_front()
                 .expect("the script was just checked non-empty")
@@ -77,7 +77,8 @@ impl PublicSurface for FakePublicSurface {
                 .front()
                 .expect("the script was just checked non-empty")
                 .clone()
-        }
+        };
+        std::future::ready(outcome)
     }
 }
 

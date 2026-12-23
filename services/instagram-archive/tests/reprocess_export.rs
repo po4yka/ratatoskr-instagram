@@ -115,7 +115,7 @@ async fn process_contract_separates_json_stdout_diagnostics_and_exit_codes() {
         "dry-run stderr: {}",
         String::from_utf8_lossy(&dry_run.stderr)
     );
-    assert!(dry_run.stderr.is_empty());
+    assert_eq!(dry_run.stderr, [] as [u8; 0]);
     assert!(
         dry_run.stdout.ends_with(b"\n")
             && !dry_run.stdout[..dry_run.stdout.len() - 1].contains(&b'\n')
@@ -133,7 +133,7 @@ async fn process_contract_separates_json_stdout_diagnostics_and_exit_codes() {
         "apply stderr: {}",
         String::from_utf8_lossy(&apply.stderr)
     );
-    assert!(apply.stderr.is_empty());
+    assert_eq!(apply.stderr, [] as [u8; 0]);
     let apply_json: serde_json::Value =
         serde_json::from_slice(&apply.stdout).expect("one JSON document");
     assert_eq!(apply_json["mode"], "apply");
@@ -178,7 +178,7 @@ async fn process_contract_separates_json_stdout_diagnostics_and_exit_codes() {
         .wait_with_output()
         .expect("broken-pipe process exits");
     assert_eq!(broken_pipe.status.code(), Some(1));
-    assert!(!broken_pipe.stderr.is_empty());
+    assert_ne!(broken_pipe.stderr, [] as [u8; 0]);
 
     test.cleanup().await.expect("cleanup must drop");
 }

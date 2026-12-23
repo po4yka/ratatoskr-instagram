@@ -63,13 +63,14 @@ impl PublicSurface for FakePublicSurface {
         clippy::expect_used,
         reason = "test fake: a poisoned script lock cannot be recovered"
     )]
-    async fn fetch(&self, _permalink: &CanonicalPermalink) -> SurfaceOutcome {
+    fn fetch(&self, _permalink: &CanonicalPermalink) -> impl Future<Output = SurfaceOutcome> {
         self.fetches.fetch_add(1, Ordering::Relaxed);
         let script = self.script.lock().expect("script lock");
-        script
+        let outcome = script
             .front()
             .expect("the script was checked non-empty")
-            .clone()
+            .clone();
+        std::future::ready(outcome)
     }
 }
 
@@ -413,7 +414,10 @@ async fn snapshot_maps_resolved_capture_provenance_verbatim() {
         !snapshot.warnings.is_empty(),
         "partial completeness requires at least one warning naming the gap"
     );
-    assert!(snapshot.media.is_empty());
+    assert_eq!(
+        snapshot.media,
+        [] as [ratatoskr_social_contracts::SocialMediaItem; 0]
+    );
     assert!(snapshot.raw_blob.is_some());
     assert_eq!(
         snapshot.upstream_availability,
@@ -725,7 +729,11 @@ struct FlakyTransport {
 }
 
 impl EventTransport for FlakyTransport {
-    async fn deliver(&self, event_id: Uuid, envelope_json: &str) -> Result<(), TransportError> {
+    fn deliver(
+        &self,
+        event_id: Uuid,
+        envelope_json: &str,
+    ) -> impl Future<Output = Result<(), TransportError>> {
         // The attempt is logged before the outcome, so a failed attempt's
         // bytes are still comparable with the successful redelivery.
         let mut attempts = match self.attempts.lock() {
@@ -734,9 +742,9 @@ impl EventTransport for FlakyTransport {
         };
         attempts.push((event_id, envelope_json.to_owned()));
         if self.failures_first.fetch_sub(1, Ordering::SeqCst) > 1 {
-            return Err(TransportError::Transient("carrier down".to_owned()));
+            return std::future::ready(Err(TransportError::Transient("carrier down".to_owned())));
         }
-        Ok(())
+        std::future::ready(Ok(()))
     }
 }
 

@@ -194,8 +194,6 @@ pub enum CryptoError {
 
 #[cfg(test)]
 mod tests {
-    use secrecy::ExposeSecret as _;
-
     use super::*;
 
     fn keyring() -> CredentialKeyring {

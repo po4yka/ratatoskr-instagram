@@ -48,13 +48,15 @@ impl ScriptedSurface {
 }
 
 impl PublicSurface for ScriptedSurface {
-    async fn fetch(&self, _permalink: &CanonicalPermalink) -> SurfaceOutcome {
+    fn fetch(&self, _permalink: &CanonicalPermalink) -> impl Future<Output = SurfaceOutcome> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        self.script
+        let outcome = self
+            .script
             .lock()
             .expect("the script lock")
             .pop_front()
-            .expect("the surface was fetched more often than scripted")
+            .expect("the surface was fetched more often than scripted");
+        std::future::ready(outcome)
     }
 }
 
@@ -420,7 +422,7 @@ async fn a_resolved_capture_with_an_unreported_operation_only_reports() {
         .await
         .expect("the capture concludes");
     assert_eq!(unreported_operations(&test).await, 1);
-    assert!(terminal_reports(&test).await.is_empty());
+    assert_eq!(terminal_reports(&test).await, [] as [serde_json::Value; 0]);
     let surface = ScriptedSurface::new([]);
 
     let summary = run(&test, &surface, base()).await;

@@ -22,7 +22,7 @@ futures-util.workspace = true
 metrics.workspace = true
 ratatoskr-event-envelope.workspace = true
 ratatoskr-operation-contracts.workspace = true
-ratatoskr-instagram-archive = { path = "../../crates/instagram-archive" }
+ratatoskr-instagram-archive = { workspace = true }
 reqwest.workspace = true
 secrecy.workspace = true
 serde.workspace = true
@@ -38,7 +38,7 @@ uuid.workspace = true
 http-body-util.workspace = true
 metrics-exporter-prometheus.workspace = true
 nkeys = "0.6.0"
-ratatoskr-instagram-archive = { path = "../../crates/instagram-archive", features = ["test-support"] }
+ratatoskr-instagram-archive = { workspace = true, features = ["test-support"] }
 serde_json.workspace = true
 sqlx.workspace = true
 ratatoskr-social-contracts.workspace = true

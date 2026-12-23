@@ -26,8 +26,12 @@ const POLICY: ResendPolicy = ResendPolicy::new(Duration::from_secs(30), Duration
 struct Accepting;
 
 impl EventTransport for Accepting {
-    async fn deliver(&self, _event_id: Uuid, _envelope_json: &str) -> Result<(), TransportError> {
-        Ok(())
+    fn deliver(
+        &self,
+        _event_id: Uuid,
+        _envelope_json: &str,
+    ) -> impl Future<Output = Result<(), TransportError>> {
+        std::future::ready(Ok(()))
     }
 }
 

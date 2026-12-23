@@ -13,7 +13,7 @@ synthetic/redacted export and reprocessing compatibility has been verified.
 
 ## Toolchain
 
-Rust/Tokio (pinned by `rust-toolchain.toml` at 1.97.0), SQLx/PostgreSQL, axum, tracing, Prometheus, Reqwest/Rustls, AES-256-GCM, and ZIP/Deflate inspection. NATS and PostgreSQL fixtures are required by the full gate.
+Rust/Tokio (pinned by `rust-toolchain.toml` at 1.100.1), SQLx/PostgreSQL, axum, tracing, Prometheus, Reqwest/Rustls, AES-256-GCM, and ZIP/Deflate inspection. NATS and PostgreSQL fixtures are required by the full gate.
 
 ## Code size limits
 
@@ -48,7 +48,7 @@ fixture. `compose.yaml` exposes PostgreSQL on `127.0.0.1:5436` (user/password/da
 and NATS on `127.0.0.1:14225`. Set `INSTAGRAM_ARCHIVE_TEST_DATABASE_URL` to the PostgreSQL URL and
 `INSTAGRAM_ARCHIVE_TEST_NATS_URL=nats://127.0.0.1:14225` before the gate. The suite creates
 disposable databases and its own JetStream stream/consumer; missing fixtures fail rather than skip.
-`services/instagram-archive/tests/nats_transport.rs` also starts a private authorization-enabled `nats-server` (the binary must be on `PATH`; CI extracts it from the pinned `nats:2.15.3-alpine` image) to prove that a refused publish fails readiness; set `INSTAGRAM_ARCHIVE_TEST_PORT_BASE` to confine its listener to 20 ports from that number upward instead of an ephemeral port.
+`services/instagram-archive/tests/nats_transport.rs` also starts a private authorization-enabled `nats-server` (the binary must be on `PATH`; CI extracts it from the pinned `nats:2.15.4-alpine` image) to prove that a refused publish fails readiness; set `INSTAGRAM_ARCHIVE_TEST_PORT_BASE` to confine its listener to 20 ports from that number upward instead of an ephemeral port.
 CI additionally runs the 850-line file ratchet and a guard asserting this command list is
 byte-identical to `.github/workflows/ci.yml`.
 

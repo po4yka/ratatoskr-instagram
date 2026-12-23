@@ -45,15 +45,21 @@ impl RecordingTransport {
 }
 
 impl EventTransport for RecordingTransport {
-    async fn deliver(&self, event_id: Uuid, envelope_json: &str) -> Result<(), TransportError> {
+    fn deliver(
+        &self,
+        event_id: Uuid,
+        envelope_json: &str,
+    ) -> impl Future<Output = Result<(), TransportError>> {
         if self.refusing.load(Ordering::Acquire) {
-            return Err(TransportError::Transient("the broker refused".to_owned()));
+            return std::future::ready(Err(TransportError::Transient(
+                "the broker refused".to_owned(),
+            )));
         }
         self.deliveries
             .lock()
             .expect("the lock")
             .push((event_id, envelope_json.to_owned()));
-        Ok(())
+        std::future::ready(Ok(()))
     }
 }
 
@@ -277,7 +283,7 @@ async fn an_applied_or_refused_acknowledgement_ends_the_resend() {
         pass.resent, 0,
         "an acknowledged removal is never published again"
     );
-    assert!(transport.deliveries().is_empty());
+    assert_eq!(transport.deliveries(), [] as [(Uuid, String); 0]);
 
     assert!(
         !acknowledge(

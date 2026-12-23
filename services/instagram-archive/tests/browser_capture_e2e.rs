@@ -29,10 +29,10 @@ const REEL_FIXTURE: &str =
 struct FixtureSurface;
 
 impl PublicSurface for FixtureSurface {
-    async fn fetch(&self, _permalink: &CanonicalPermalink) -> SurfaceOutcome {
-        SurfaceOutcome::Payload {
+    fn fetch(&self, _permalink: &CanonicalPermalink) -> impl Future<Output = SurfaceOutcome> {
+        std::future::ready(SurfaceOutcome::Payload {
             body: REEL_FIXTURE.to_owned(),
-        }
+        })
     }
 }
 

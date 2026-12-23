@@ -22,14 +22,18 @@ struct PoisonedTransport {
 }
 
 impl EventTransport for PoisonedTransport {
-    async fn deliver(&self, event_id: Uuid, _envelope_json: &str) -> Result<(), TransportError> {
+    fn deliver(
+        &self,
+        event_id: Uuid,
+        _envelope_json: &str,
+    ) -> impl Future<Output = Result<(), TransportError>> {
         if event_id == self.poisoned {
-            return Err(TransportError::Transient(
+            return std::future::ready(Err(TransportError::Transient(
                 "the carrier refused the fact".to_owned(),
-            ));
+            )));
         }
         self.delivered.lock().expect("the lock").push(event_id);
-        Ok(())
+        std::future::ready(Ok(()))
     }
 }
 
@@ -119,14 +123,18 @@ struct OversizeTransport {
 }
 
 impl EventTransport for OversizeTransport {
-    async fn deliver(&self, event_id: Uuid, _envelope_json: &str) -> Result<(), TransportError> {
+    fn deliver(
+        &self,
+        event_id: Uuid,
+        _envelope_json: &str,
+    ) -> impl Future<Output = Result<(), TransportError>> {
         self.attempts.lock().expect("the lock").push(event_id);
         if event_id == self.oversize {
-            return Err(TransportError::Undeliverable(
+            return std::future::ready(Err(TransportError::Undeliverable(
                 UndeliverableClass::PayloadTooLarge,
-            ));
+            )));
         }
-        Ok(())
+        std::future::ready(Ok(()))
     }
 }
 

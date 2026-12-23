@@ -213,7 +213,7 @@ async fn assert_fully_scrubbed(test: &TestDatabase, account_id: Uuid, user_ref: 
     .await
     .expect("account loads");
     assert_eq!(account.get::<String, _>("connection_status"), "revoked");
-    assert!(account.get::<Vec<String>, _>("scopes").is_empty());
+    assert_eq!(account.get::<Vec<String>, _>("scopes"), [] as [String; 0]);
     let capabilities: Vec<(String, String)> = sqlx::query_as(
         "select capability_state, reason from instagram_archive.account_capabilities
          where account_id = $1",

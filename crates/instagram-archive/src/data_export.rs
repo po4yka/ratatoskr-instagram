@@ -782,12 +782,12 @@ fn decode_sha256(value: &str) -> Result<Vec<u8>, ParserError> {
         return Err(ParserError::InvalidJson);
     }
     let mut output = Vec::with_capacity(32);
-    let mut pairs = value.as_bytes().chunks_exact(2);
-    for pair in &mut pairs {
+    let (pairs, remainder) = value.as_bytes().as_chunks::<2>();
+    for pair in pairs {
         let pair = std::str::from_utf8(pair).map_err(|_| ParserError::InvalidJson)?;
         output.push(u8::from_str_radix(pair, 16).map_err(|_| ParserError::InvalidJson)?);
     }
-    if !pairs.remainder().is_empty() {
+    if !remainder.is_empty() {
         return Err(ParserError::InvalidJson);
     }
     Ok(output)
