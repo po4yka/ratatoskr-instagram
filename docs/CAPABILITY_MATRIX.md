@@ -78,18 +78,18 @@ Preservation is independent of every observation. `retention_after_observation` 
 
 ## Alignment review: `ratatoskr-social-contracts`
 
-Reviewed against `po4yka/ratatoskr-contracts` revision `361fe94` (2026-08-25), file `crates/social-contracts/src/vocabulary.rs`. The contract crate is not published to crates.io and no sibling repository consumes it as a dependency yet; this service mirrors its vocabularies as constants whose strings equal both the schema CHECK values and the contract serde representations, pinned value-for-value by `local_method_and_authority_sets_equal_the_recorded_contract_sets`.
+First reviewed against `po4yka/ratatoskr-contracts` revision `361fe94` (2026-08-25), file `crates/social-contracts/src/vocabulary.rs`. The contract crates are a Cargo git dependency, pinned to one revision in `Cargo.toml`, and publication builds its payloads from their types. The service also mirrors the vocabularies as constants whose strings equal both the schema CHECK values and the contract serde representations, pinned value-for-value by `local_method_and_authority_sets_equal_the_recorded_contract_sets`.
 
 | Contract concept | Local counterpart | Verdict |
 |---|---|---|
 | `AcquisitionMethod` (6 closed variants) | one wire method per variant, owned by exactly one `AcquisitionMode` | aligned, exhaustive |
 | `SavedAuthority` (4 closed variants) | `SavedAuthority` mirror; reachable set equals the vocabulary via mode ceilings | aligned, exhaustive |
 | `UpstreamAvailability` (`available`, `unavailable`, `deleted_upstream`) | collapse of `UpstreamStatus` at event-publication time: `available`→`available`; `unavailable`, `private`, `unknown`→`unavailable`; `deleted`→`deleted_upstream` | aligned; private and unknown deliberately never publish as deleted |
-| `CaptureCompleteness` (`complete`, `partial`) | not modeled locally yet | gap — consumed where captures and imports are recorded (plan items 3 and 6); partial requires warnings there |
+| `CaptureCompleteness` (`complete`, `partial`) | set to `partial` in every published source snapshot | aligned; no lane claims a complete media backup |
 | `SocialFolderMembership` | not applicable | Instagram exposes no provider-native saved-folder membership through a supported surface |
 
 Gaps found and their disposition:
 
 1. Schema CHECKs lacked `public_resolution` while the contract grammar carries it — fixed in this change by widening `media_acquisition_method_check` and `captures_acquisition_method_check` in place.
-2. Contracts crate consumed as reviewed reference, not build dependency — deliberate until event publication (plan item 8) constructs real payloads; revisit then, ideally once the contracts repo decides how it publishes.
+2. Contracts crate consumed as reviewed reference, not build dependency — closed: event publication uses the crates through the pinned git dependency.
 3. Preservation state is now backed by constrained media reference/blob state and finite retention policy; byte archival remains disabled by default.

@@ -2,7 +2,7 @@
 
 `ratatoskr-instagram` is the Instagram account and capture bounded context for Ratatoskr. It combines official account access where available with explicit user-initiated captures, public oEmbed resolution, and versioned Data Export imports.
 
-> **Status:** implementation plan items 1–9 are complete. Media-byte retention, blob cleanup, recent-capture re-resolution, and parser reprocessing mutation are disabled by default and require finite reviewed budgets. Data Export accepts owner-authenticated ZIP uploads, preserves the exact archive through a BlobRef, advances a durable bounded import worker, and returns an owner-scoped completeness report. Its first parser and reprocessing reports are proved against synthetic/redacted fixtures only; compatibility with a real owner export is not yet verified.
+> **Status:** implementation plan items 1–9 are complete. Media-byte retention, blob cleanup, privacy deletion and recent-capture re-resolution are tested library capabilities that the service does not start yet; their configuration sections, and parser reprocessing mutation through the operator CLI, are disabled by default and require finite reviewed budgets. Data Export accepts owner-authenticated ZIP uploads, preserves the exact archive through a BlobRef, advances a durable bounded import worker, and returns an owner-scoped completeness report. Its first parser and reprocessing reports are proved against synthetic/redacted fixtures only; compatibility with a real owner export is not yet verified.
 
 > [!IMPORTANT]
 > **Ratatoskr is in development.** No database holds data that has to survive a schema change.
@@ -88,27 +88,42 @@ This distinction is load-bearing. Absence from a future export or failed public 
 The service owns an `instagram_archive.*` PostgreSQL schema. The first-version definition in `schema.sql` declares:
 
 ```text
-instagram_accounts
-instagram_credentials
-instagram_oauth_flows
-instagram_account_permission_observations
-instagram_account_capabilities
-instagram_account_credential_audit
-instagram_provider_api_usage
-instagram_profiles
-instagram_media
-instagram_media_relations
-instagram_media_revisions
-instagram_captures
-instagram_capture_notes
-instagram_export_snapshots
-instagram_import_runs
-instagram_import_run_transitions
-instagram_export_records
-instagram_export_completeness_reports
-instagram_availability_observations
+accounts
+credentials
+oauth_flows
+raw_records
+account_permission_observations
+account_capabilities
+account_credential_audit
+provider_api_usage
+profiles
+media
+media_relations
+media_revisions
+own_media_sync_runs
+own_media_sync_state
+own_media_sync_items
+own_media_authority
+captures
+capture_operations
+capture_analysis_links
+capture_notes
+export_snapshots
+import_runs
+import_run_transitions
+export_records
+export_completeness_reports
+availability_observations
 outbox_events
 inbox_events
+deletion_operations
+deletion_effects
+local_source_removals
+blob_deletion_tasks
+reresolution_runs
+reresolution_items
+export_reprocessing_runs
+export_reprocessing_items
 ```
 
 Large export archives, media files, screenshots, raw API/oEmbed payloads, and unknown provider records are stored in the content-addressed BlobStore.
@@ -334,29 +349,24 @@ relay claim, and routes the Meta callback; this repository does not supply that 
 
 Instagram publishes normalized source data; it does not interpret it.
 
-- Public external links are sent to `ratatoskr-extractor`.
+- Public external links belong to `ratatoskr-extractor`; this service does not send those requests yet.
 - Captions, media metadata, user notes, and resolved linked documents are analysed by `ratatoskr-knowledge`.
 - Local collections remain owned by the product context and are not written back to Instagram.
 
 ## Commands and events
 
-Expected contracts include:
+The service exchanges these contracts today:
 
 ```text
-instagram.account.connected.v1
-instagram.account.reauth_required.v1
-instagram.account.sync_requested.v1
-instagram.media.upserted.v1
-instagram.capture.requested.v1
-instagram.capture.resolved.v1
-instagram.capture.unavailable.v1
-instagram.export.ingest_requested.v1
-instagram.export.ingested.v1
-social.source.captured.v1
-social.source.updated.v1
-social.source.removed.v1
-knowledge.analysis.completed.v1
+consumes   social.capture.requested.v1
+consumes   knowledge.deletion.acknowledged.v1
+publishes  platform.operation.reported.v1
+publishes  social.source.captured.v1
+publishes  social.source.updated.v1
+publishes  social.source.removed.v1
 ```
+
+The library links `knowledge.analysis.completed.v1` to a capture, but the service binary does not consume it yet.
 
 All handlers are idempotent under at-least-once delivery. Replaying a capture or import converges on the same source and snapshot records.
 
@@ -374,30 +384,40 @@ All handlers are idempotent under at-least-once delivery. Replaying a capture or
 
 ## Observability
 
-Core metrics include:
+The code defines these metrics:
 
 ```text
-instagram_capture_duration
-instagram_capture_resolved
-instagram_capture_unavailable
-instagram_oembed_failures
-instagram_account_sync_duration
-instagram_rate_limit_waits
-instagram_data_export_stage_total
-instagram_data_export_stage_duration_seconds
-instagram_data_export_failure_total
-instagram_data_export_category_records_total
-instagram_data_export_warnings_total
-instagram_data_export_completeness_gap_count
-instagram_media_admission_total
-instagram_deletion_operations_total
 instagram_blob_deletion_attempts_total
 instagram_blob_deletion_pending
+instagram_build_info
+instagram_capture_accepted_total
+instagram_capture_deduplicated_total
+instagram_capture_rejected_total
+instagram_data_export_category_records_total
+instagram_data_export_completeness_gap_count
+instagram_data_export_failure_total
+instagram_data_export_stage_duration_seconds
+instagram_data_export_stage_total
+instagram_data_export_warnings_total
+instagram_deletion_operations_total
+instagram_export_reprocessing_duration_seconds
+instagram_export_reprocessing_total
+instagram_media_admission_total
+instagram_oauth_operations_total
+instagram_oldest_unacknowledged_tombstone_age_seconds
+instagram_outbox_delivered_total
+instagram_outbox_failed_total
+instagram_outbox_publisher_failing_total
+instagram_outbox_redelivered_total
+instagram_outbox_undeliverable_total
+instagram_outbox_unpublished_depth
+instagram_provider_api_attempts_total
+instagram_public_resolution_credential_rejected_total
 instagram_reresolution_attempts_total
 instagram_reresolution_duration_seconds
-instagram_export_reprocessing_total
-instagram_export_reprocessing_duration_seconds
-instagram_reauth_required
+instagram_tombstone_refused_total
+instagram_tombstone_resent_total
+instagram_unacknowledged_tombstones
 ```
 
 Every capture and import records acquisition method, parser or resolver version, result authority, warnings, and operation correlation.
@@ -438,15 +458,15 @@ not a database migration or legacy import.
 
 ## Initial milestones
 
-1. Define account, capture, media, import, and provenance schemas.
-2. Implement canonical Instagram URL recognition.
-3. Add the explicit capture command and public resolver/oEmbed adapter.
-4. Publish normalized social-source events.
+1. Define account, capture, media, import, and provenance schemas. **Complete.**
+2. Implement canonical Instagram URL recognition. **Complete.**
+3. Add the explicit capture command and public resolver/oEmbed adapter. **Complete.**
+4. Publish normalized social-source events. **Complete.**
 5. Integrate Android/iOS Share Extensions and the browser extension.
 6. Add safe versioned Data Export import. **Complete for the admitted synthetic fixture grammar.**
 7. Add supported professional-account OAuth and own-media synchronization. **Complete.**
 8. Integrate linked documents with Extractor and analysis with Knowledge.
-9. Add bounded media policy, privacy deletion, recent-capture re-resolution, and restartable parser reprocessing. **Complete.**
+9. Add bounded media policy, privacy deletion, recent-capture re-resolution, and restartable parser reprocessing. **Library complete; only parser reprocessing has an operator command.**
 
 ## Workspace integration
 
@@ -458,4 +478,4 @@ The host runs one PostgreSQL database, `ratatoskr`, and every service connects t
 
 ## Project status
 
-The process foundation, explicit capture, public resolution, SocialSource outbox, official account connection/capability lifecycle, supported own-media synchronization, synthetic-fixture-backed Data Export intake, and the item-9 lifecycle controls are implemented and gated locally. Real-export parser compatibility, live provider validation, legacy monolith cutover, and separately approved provider writes remain future work. `DEVELOPMENT.md` records the exact local and CI gate commands.
+The process foundation, explicit capture, public resolution, SocialSource outbox, official account connection/capability lifecycle, supported own-media synchronization, synthetic-fixture-backed Data Export intake, and the item-9 lifecycle controls are implemented and gated locally. The service binary runs the browser-command consumer, the outbox relay, the deletion-acknowledgement consumer and the capture resolver, and optionally the OAuth runtime, the own-media scheduler and the Data Export worker. Nothing in it starts media retention, blob deletion, privacy deletion, scheduled re-resolution or Knowledge completion linkage yet. Real-export parser compatibility, live provider validation, legacy monolith cutover, and separately approved provider writes remain future work. `DEVELOPMENT.md` records the exact local and CI gate commands.

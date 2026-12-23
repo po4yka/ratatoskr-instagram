@@ -1,6 +1,6 @@
 # Ratatoskr Instagram Architecture
 
-> Status: target architecture. This repository is in architecture bootstrap. Provider capabilities are treated as versioned runtime facts and must be verified against the official API during implementation.
+> Status: target architecture. Much of it is implemented; `README.md` (Project status) says what runs today. Sections 3, 4, 14 and 19 give target crate, table, message and metric names. The names that exist are the members in `Cargo.toml`, the tables in `schema.sql`, and the messages and metrics in `README.md`. Provider capabilities are treated as versioned runtime facts and must be verified against the official API during implementation.
 
 ## 1. Purpose
 
@@ -9,7 +9,7 @@
 The service has two distinct lanes:
 
 1. **Official account lane** — user-authorized access to capabilities available to the connected account type.
-2. **Explicit capture lane** — user-initiated saves from mobile Share Extensions, browser extension, Telegram, or imports.
+2. **Explicit capture lane** — user-initiated saves from mobile Share Extensions, browser extension, or imports. Telegram capture needs an acquisition method in the shared contract first.
 
 The service also supports safe, versioned imports of official user Data Export archives.
 
@@ -107,18 +107,18 @@ acquisition:
   OfficialApi
   ShareExtension
   BrowserExtension
-  TelegramCapture
+  PublicResolution
   DataExport
   LegacyImport
 
 saved_authority:
   ExplicitUserCapture
   ExportObservation
-  ProviderAccountObservation
+  AuthoritativePlatformState
   LegacyObservation
 ```
 
-`AuthoritativePlatformState` is not used for native Instagram Saved membership unless an official supported API explicitly provides that state in the future.
+`AuthoritativePlatformState` covers only the connected account's own media. It is not used for native Instagram Saved membership unless an official supported API explicitly provides that state in the future.
 
 ### 5.1. Capture evidence
 

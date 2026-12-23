@@ -3,8 +3,10 @@
 ## Terms
 
 - **Account connection:** supported Instagram identity, capabilities, scopes, and credential status.
-- **Acquisition method:** `OfficialApi`, `ShareExtension`, `BrowserExtension`, `DataExport`, or `LegacyImport`.
-- **Saved authority:** `ExplicitUserCapture`, `ExportObservation`, or documented authoritative provider state.
+- **Acquisition method:** `OfficialApi`, `ShareExtension`, `BrowserExtension`,
+  `PublicResolution`, `DataExport`, or `LegacyImport`.
+- **Saved authority:** `ExplicitUserCapture`, `ExportObservation`, `AuthoritativePlatformState` (own
+  account media only), or `LegacyObservation`.
 - **Capture:** explicit local request containing canonical URL, time, source, note, and collections.
 - **Resolved media:** public metadata/caption/media references returned by a supported mechanism.
 - **Unavailable state:** private, deleted, expired, unsupported, blocked, or unresolved.

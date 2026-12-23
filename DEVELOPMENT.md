@@ -1,15 +1,17 @@
 # Developing Ratatoskr Instagram
 
 > Status: Active development
-> Last reviewed: 2026-08-28
+> Last reviewed: 2026-12-23
 
 Implementation plan items 1–9 are implemented. The official account lane, own-media scheduler,
 authenticated Data Export lane, media-byte retention, blob deletion, re-resolution, and reprocessing
-mutation are disabled by default. Data Export stores the exact ZIP before processing, uses parser
+mutation are disabled by default. The service binary has no worker for media retention, blob
+deletion, privacy deletion or re-resolution yet, so their settings enable nothing on their own. Data
+Export stores the exact ZIP before processing, uses parser
 `instagram-saved-posts-json-v1`, and reports capture/export gaps without deletion inference. Only
 synthetic/redacted export and reprocessing compatibility has been verified.
 
-## Intended toolchain
+## Toolchain
 
 Rust/Tokio (pinned by `rust-toolchain.toml` at 1.97.0), SQLx/PostgreSQL, axum, tracing, Prometheus, Reqwest/Rustls, AES-256-GCM, and ZIP/Deflate inspection. NATS and PostgreSQL fixtures are required by the full gate.
 
@@ -122,8 +124,9 @@ invalid configuration. Apply requires `RATATOSKR__REPROCESSING__ENABLED=true`; d
 read-only. Legacy monolith import is intentionally absent and belongs to fleet cutover.
 
 Roll out against a freshly created development database with all four item-9 flags off. Verify
-deletion/outbox/blob convergence and a reprocessing dry-run first, then enable one bounded worker or
-apply lane at a time while watching the closed lifecycle metrics. The Instagram outbox is the
+deletion/outbox/blob convergence and a reprocessing dry-run first, then enable one bounded worker
+(once the service has it) or the apply lane at a time while watching the closed lifecycle metrics.
+The Instagram outbox is the
 producer evidence boundary; Knowledge must independently prove consumption of deletion requests.
 Rollback disables the workers and CLI apply, leaving committed audit, outbox, checkpoint, and blob
 tasks intact for safe replay. There is no down migration: development databases are recreated from
@@ -163,7 +166,7 @@ resolver (over a fake surface) and the JetStream relay against the isolated NATS
 4. Store raw export/capture evidence before normalization and preserve unknown records.
 5. Test privacy, expiry, replay, importer limits, media policy, and no-cookie/no-hidden-API invariants.
 
-The first scaffold PR must define exact commands. Default tests use synthetic exports and no personal account credentials.
+Default tests use synthetic exports and no personal account credentials.
 
 ## What a clone needs before you plan a change
 
