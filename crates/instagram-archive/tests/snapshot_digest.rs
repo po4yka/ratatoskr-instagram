@@ -307,6 +307,44 @@ async fn a_deletion_observed_upstream_is_a_later_and_different_updated_fact() {
     test.cleanup().await.expect("cleanup");
 }
 
+/// Another owner shares the media row, so the row alone does not say what this capture published.
+#[tokio::test]
+async fn a_post_that_is_back_is_a_later_updated_fact() {
+    for another_owner_saw_it_first in [false, true] {
+        let test = TestDatabase::create().await.expect("a fresh test database");
+        let capture_id = captured_post(&test, Uuid::now_v7()).await;
+        let gone = Answer::new(SurfaceOutcome::Deleted);
+        resolve(&test, capture_id, &gone, after_epoch(90)).await;
+        let back = Answer::payload(REEL_FIXTURE);
+        if another_owner_saw_it_first {
+            let other = submitted(&test.database, Uuid::now_v7()).await;
+            resolve(&test, other, &back, after_epoch(120)).await;
+        }
+        resolve(&test, capture_id, &back, after_epoch(150)).await;
+        resolve(&test, capture_id, &back, after_epoch(180)).await;
+
+        let published = facts(&test, capture_id).await;
+        let states = published
+            .iter()
+            .map(|fact| fact.source.upstream_availability)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            states,
+            [
+                UpstreamAvailability::Available,
+                UpstreamAvailability::DeletedUpstream,
+                UpstreamAvailability::Available,
+            ]
+        );
+        assert_eq!(published[2].event_type, "social.source.updated.v1");
+        assert_eq!(
+            published[2].source.captured_at.to_wire(),
+            "1970-01-01T00:02:30Z"
+        );
+        test.cleanup().await.expect("cleanup");
+    }
+}
+
 #[tokio::test]
 async fn the_updated_fact_validates_as_the_contract() {
     let test = TestDatabase::create().await.expect("a fresh test database");
