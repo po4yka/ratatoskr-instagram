@@ -13,6 +13,7 @@ use crate::capability::AvailabilityObservationKind;
 use crate::database::Database;
 use crate::library;
 use crate::permalink::{self, PermalinkError};
+use crate::publishing::source_identity;
 
 /// Which Ratatoskr client delivered the capture.
 ///
@@ -263,12 +264,18 @@ pub(crate) async fn submit_capture_in_transaction(
     .execute(&mut *transaction)
     .await
     .map_err(CaptureError::Persistence)?;
-    let created = inserted.rows_affected() == 1;
+    let created = inserted.rows_affected() == 1
+        || revive_removed(transaction, request, &permalink.url, acquisition_method)
+            .await
+            .map_err(CaptureError::Persistence)?;
 
     // One read path serves both branches: on a won race the winner is the
     // row just inserted; on a lost race it is the earlier record.
     let record = read_capture(transaction, request.user_ref, &permalink.url).await?;
     if created {
+        lift_removal_guard(transaction, request, &permalink.url)
+            .await
+            .map_err(CaptureError::Persistence)?;
         library::insert_captured(
             transaction,
             request.user_ref,
@@ -285,6 +292,74 @@ pub(crate) async fn submit_capture_in_transaction(
     } else {
         CaptureSubmission::Reused(record)
     })
+}
+
+/// Turns a removed capture into a new one when the owner captured the link again after the removal,
+/// and returns whether it did.
+///
+/// Knowledge deleted what it had of the source, and refuses a fact that is not later than the
+/// removal. So the capture takes the time of the new request, forgets its analysis links and its
+/// published facts, and its next resolution publishes a captured fact again. The removal facts stay.
+async fn revive_removed(
+    transaction: &mut sqlx::PgConnection,
+    request: &CaptureRequest,
+    canonical_url: &str,
+    acquisition_method: &str,
+) -> Result<bool, sqlx::Error> {
+    let revived: Option<Uuid> = sqlx::query_scalar(
+        "update instagram_archive.captures capture \
+         set status = 'accepted', media_id = null, acquisition_method = $3, client_source = $4, \
+             note = $5, client_idempotency_key = $6, captured_at = $7, \
+             resolution_attempts = 0, next_resolution_at = null \
+         where user_ref = $1 and canonical_url = $2 and status = 'tombstoned' \
+           and not exists (select 1 from instagram_archive.local_source_removals removal \
+                           where removal.capture_id = capture.capture_id \
+                             and removal.removed_at >= $7) \
+         returning capture_id",
+    )
+    .bind(request.user_ref)
+    .bind(canonical_url)
+    .bind(acquisition_method)
+    .bind(request.client_source.wire_value())
+    .bind(request.note.as_deref())
+    .bind(request.client_idempotency_key.as_deref())
+    .bind(request.captured_at)
+    .fetch_optional(&mut *transaction)
+    .await?;
+    let Some(capture_id) = revived else {
+        return Ok(false);
+    };
+    for statement in [
+        "delete from instagram_archive.capture_analysis_links where capture_id = $1",
+        "delete from instagram_archive.outbox \
+         where aggregate_type = 'capture' and aggregate_id = $1 \
+           and subject in ('evt.social.source.captured.v1', 'evt.social.source.updated.v1')",
+    ] {
+        sqlx::query(statement)
+            .bind(capture_id)
+            .execute(&mut *transaction)
+            .await?;
+    }
+    Ok(true)
+}
+
+/// Ends the guard of an earlier removal of this source, so the new capture can be refreshed,
+/// analysed and removed like any other.
+async fn lift_removal_guard(
+    transaction: &mut sqlx::PgConnection,
+    request: &CaptureRequest,
+    canonical_url: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "delete from instagram_archive.local_source_removals \
+         where user_ref = $1 and social_source_id = $2 and removed_at < $3",
+    )
+    .bind(request.user_ref)
+    .bind(source_identity(request.user_ref, canonical_url))
+    .bind(request.captured_at)
+    .execute(transaction)
+    .await?;
+    Ok(())
 }
 
 impl Database {

@@ -38,7 +38,7 @@ What a user can read from the archive: their captured and imported posts, and th
 | `permalink` | The canonical permalink |
 | `author` | The display author that a data export names. `null` for a capture, because the resolver stores no author |
 | `excerpt` | In a list: the first 280 characters of the text, or `null` |
-| `text` | In one post: the whole text, or `null` |
+| `text` | In one post: the whole text. `null` means that the archive has no text of the post |
 | `collected_at` | The time of the capture, or the time that the export gives for its entry |
 | `media` | The known media items: `type` (`image`, `video`, `carousel`, `reel`, `unknown`) and `archived`, which says whether the archive holds the bytes. Empty while nothing is known |
 | `acquisition` | `method` and `saved_authority` as the published facts carry them, and `data_export_id`, the first export that named the post, or `null` |

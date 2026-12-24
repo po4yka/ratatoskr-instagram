@@ -37,6 +37,8 @@ One pure function maps the answer to an outcome:
 | `/tv/` | `video` |
 
 - Every other field, such as the author, the dimensions, a thumbnail or the embed markup, stays only in the raw revision. The service never guesses a column from it.
+- The service never reads a text out of the embed markup, because Meta allows that markup only for showing the post. An answer without a title gives a post without a text: the fact has no `text`, never an empty one.
+- Such a capture is a saved link. Its operation ends with the success report of this service, and the user gets the permalink, the time of the capture and the availability. The read routes mark it with `"text": null`.
 - The media row records acquisition `public_resolution`, authority `explicit_user_capture` and the collapsed upstream status. A public answer proves nothing about the native Saved list.
 - The capture links to the media row and becomes `resolved`. Its captured time, note and canonical URL do not change.
 

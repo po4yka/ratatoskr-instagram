@@ -1,6 +1,6 @@
 # Ratatoskr Instagram
 
-`ratatoskr-instagram` is the Instagram account and capture bounded context for Ratatoskr. The product offers two things: capture of a public post or reel by its link, resolved through public oEmbed, and import of an Instagram Data Export. The code also holds a connection to an official account and a sync of its own media. The product does not offer them, and both are disabled by default.
+`ratatoskr-instagram` is the Instagram account and capture bounded context for Ratatoskr. The product offers two things: capture of a public post or reel by its link, resolved through public oEmbed, and import of an Instagram Data Export. The code also holds a connection to an official account and a sync of its own media. The product does not offer them, and both are disabled by default. No route of Platform leads to the upload of a Data Export yet, so a user cannot import one today.
 
 > **Status:** implementation plan items 1–9 are complete. Media-byte retention, blob cleanup, privacy deletion and recent-capture re-resolution are tested library capabilities that the service does not start yet; their configuration sections, and parser reprocessing mutation through the operator CLI, are disabled by default and require finite reviewed budgets. Data Export accepts owner-authenticated ZIP uploads, preserves the exact archive through a BlobRef, advances a durable bounded import worker, and returns an owner-scoped completeness report. Its first parser and reprocessing reports are proved against synthetic/redacted fixtures only; compatibility with a real owner export is not yet verified.
 
@@ -481,6 +481,6 @@ The host runs one PostgreSQL database, `ratatoskr`, and every service connects t
 
 ## Project status
 
-Offered: capture by link and Data Export import. Not offered: the official account connection and the own-media sync, which stay in code, disabled by default.
+Offered: capture by link. Data Export import is built, but no route of Platform leads to the upload yet. Not offered: the official account connection and the own-media sync, which stay in code, disabled by default.
 
 The process foundation, explicit capture, public resolution, SocialSource outbox, official account connection/capability lifecycle, supported own-media synchronization, synthetic-fixture-backed Data Export intake, and the item-9 lifecycle controls are implemented and gated locally. The service binary runs the browser-command consumer, the outbox relay, the deletion-acknowledgement consumer and the capture resolver, and optionally the OAuth runtime, the own-media scheduler and the Data Export worker. Nothing in it starts media retention, blob deletion, privacy deletion, scheduled re-resolution or Knowledge completion linkage yet. Real-export parser compatibility, live provider validation, legacy monolith cutover, and separately approved provider writes remain future work. `DEVELOPMENT.md` records the exact local and CI gate commands.

@@ -6,6 +6,9 @@
     reason = "the disposable database assertions are the integration contract"
 )]
 
+#[path = "capture_resolution/recapture.rs"]
+mod recapture;
+
 use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -74,6 +77,10 @@ fn base() -> OffsetDateTime {
 }
 
 fn command(sequence: u8, permalink: &str) -> Vec<u8> {
+    command_at(sequence, permalink, "2026-08-27T11:59:00Z")
+}
+
+fn command_at(sequence: u8, permalink: &str, captured_at: &str) -> Vec<u8> {
     let command_id = format!("01991000-0000-7000-8000-0000000001{sequence:02}");
     let operation_id = format!("01991000-0000-7000-8000-0000000002{sequence:02}");
     serde_json::to_vec(&json!({
@@ -92,7 +99,7 @@ fn command(sequence: u8, permalink: &str) -> Vec<u8> {
                 "hex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             },
             "original_permalink": permalink,
-            "captured_at": "2026-08-27T11:59:00Z",
+            "captured_at": captured_at,
             "provider": "instagram",
             "acquisition": "browser_extension",
             "saved_authority": "explicit_user_capture"
@@ -102,16 +109,17 @@ fn command(sequence: u8, permalink: &str) -> Vec<u8> {
 }
 
 async fn ingest(test: &TestDatabase, sequence: u8) {
+    deliver(test, command(sequence, PERMALINK)).await;
+}
+
+async fn deliver(test: &TestDatabase, command: Vec<u8>) {
     let processor = InboxProcessor::new(
         test.database.pool().clone(),
         test.database.inbox().expect("the inbox"),
         BROWSER_CAPTURE_CONSUMER,
         BrowserCaptureHandler,
     );
-    let message = Incoming::new(
-        "cmd.instagram.capture.requested.v1",
-        command(sequence, PERMALINK),
-    );
+    let message = Incoming::new("cmd.instagram.capture.requested.v1", command);
     assert_eq!(processor.process(&message).await, Disposition::Done);
 }
 
@@ -231,6 +239,30 @@ async fn a_payload_resolves_the_capture_and_reports_success_once() {
     assert_eq!(again, ResolutionSummary::default(), "nothing is left to do");
     assert_eq!(surface.calls(), 1, "a concluded capture is never refetched");
     assert_eq!(terminal_reports(&test).await.len(), 1);
+    cleanup(test).await;
+}
+
+#[tokio::test]
+async fn a_post_without_a_text_ends_as_a_saved_link_and_invents_no_text() {
+    let test = TestDatabase::create().await.expect("a disposable database");
+    ingest(&test, 1).await;
+    let body = r#"{"html":"<blockquote>words of the post</blockquote>"}"#.to_owned();
+    let surface = ScriptedSurface::new([SurfaceOutcome::Payload { body }]);
+
+    run(&test, &surface, base()).await;
+
+    let reports = terminal_reports(&test).await;
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0]["payload"]["status"], "succeeded");
+    let source: Value = sqlx::query_scalar(
+        "select payload #> '{payload,source}' from instagram_archive.outbox \
+         where subject = 'evt.social.source.captured.v1'",
+    )
+    .fetch_one(test.database.pool())
+    .await
+    .expect("one captured fact exists");
+    assert_eq!(source.get("text"), None, "{source}");
+    assert_eq!(source["permalink"], PERMALINK);
     cleanup(test).await;
 }
 
