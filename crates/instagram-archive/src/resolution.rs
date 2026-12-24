@@ -343,9 +343,10 @@ impl Database {
             .await?;
 
         let capture_has_fact: bool = sqlx::query_scalar(
-            "select exists(select 1 from instagram_archive.outbox_events \
+            "select exists(select 1 from instagram_archive.outbox \
              where aggregate_type = 'capture' and aggregate_id = $1 \
-               and event_type in ('social.source.captured.v1', 'social.source.updated.v1'))",
+               and subject in ('evt.social.source.captured.v1', \
+                               'evt.social.source.updated.v1'))",
         )
         .bind(capture_id)
         .fetch_one(&mut *transaction)

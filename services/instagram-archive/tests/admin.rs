@@ -111,6 +111,36 @@ async fn database_check_is_visible_without_flipping_readiness() {
 }
 
 #[tokio::test]
+async fn one_task_that_is_down_makes_the_service_unready_and_is_named() {
+    let state = std::sync::Arc::new(RuntimeState::new());
+    state.mark_startup_complete();
+    let (outbox, bus) = (
+        state.tasks().component("outbox"),
+        state.tasks().component("bus"),
+    );
+    let (status, body, _) = get_status(std::sync::Arc::clone(&state), "/health/ready").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+
+    bus.ready();
+    outbox.down("publish_failed");
+    let (status, body, _) = get_status(std::sync::Arc::clone(&state), "/health/ready").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(
+        body.contains(concat!(
+            r#"{"name":"bus","state":"pass"},"#,
+            r#"{"name":"drain","state":"pass"},"#,
+            r#"{"name":"outbox","state":"fail","reason":"publish_failed"},"#,
+            r#"{"name":"startup","state":"pass"}"#
+        )),
+        "the checks are sorted by name: {body}"
+    );
+
+    outbox.ready();
+    let (status, _, _) = get_status(state, "/health/ready").await;
+    assert_eq!(status, StatusCode::OK, "ready again without a restart");
+}
+
+#[tokio::test]
 async fn absent_database_is_not_reported_as_a_passing_check() {
     let state = std::sync::Arc::new(RuntimeState::new());
     state.mark_startup_complete();

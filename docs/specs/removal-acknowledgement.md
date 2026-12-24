@@ -4,12 +4,12 @@ How the service repeats a `social.source.removed.v1` event until Knowledge answe
 
 ## Resending
 
-- When a removal is published, `next_resend_at` becomes `published_at` plus the resend delay. Rows of other event types have none.
-- A removal that is published, not acknowledged and due is published again: the stored bytes, under the same `event_id` and so the same `Nats-Msg-Id`.
-- After a successful resend, `resend_count` goes up by one, and the next one is due after `delay * 2^resend_count`, with the count from before this resend. The wait never exceeds the cap.
+- Every 5 seconds the service looks for removals that are published, not acknowledged and due. It queues each again: it clears `published_at`, raises `resend_count` by one and starts the attempts and the age of the row again.
+- The relay then publishes the stored bytes, under the same `event_id` and so the same `Nats-Msg-Id`.
+- A removal is due when `delay * 2^resend_count` has passed since its last publish. The wait never exceeds the cap. With the defaults the waits are 10, 20, 40, 80, 160 and 320 minutes, and then 6 hours each.
 - Only an acknowledgement ends the resends.
-- A failed resend leaves `published_at`, `resend_count` and `next_resend_at` as they were and sets the failure backoff. The health verdict of the pass stays healthy.
-- An unacknowledged removal is not unpublished work, so the unpublished depth does not count it. The gauges `instagram_unacknowledged_tombstones` and `instagram_oldest_unacknowledged_tombstone_age_seconds` show it.
+- A queued repeat is an unpublished row like any other until the bus takes it. If the bus refuses it, the relay tries it again, and the check `outbox` can fail because of it.
+- A published removal that waits for Knowledge is not unpublished work, so the unpublished depth does not count it. The gauges `instagram_unacknowledged_tombstones` and `instagram_oldest_unacknowledged_tombstone_age_seconds` show it.
 
 | Key | Default | Range |
 |---|---|---|
@@ -28,11 +28,14 @@ A value outside its range is refused with the name of the key and without the va
 
 - The service consumes the durable `ratatoskr_instagram_deletion_acks` on `ratatoskr_events`. The filter is `evt.knowledge.deletion.acknowledged.v1`, with explicit acknowledgement and an ack wait of 30 seconds.
 - It checks these values before it reports ready, and it never creates the durable. With another filter or ack wait, the consumer does not start and the process does not become ready.
-- A message that is not a valid acknowledgement from `ratatoskr-knowledge` is terminated.
+- The inbox records each delivery in the transaction of its change, as `applied`, `skipped` or `rejected`. A database failure records nothing, and the bus delivers the message again.
+- A message that is not a valid acknowledgement from `ratatoskr-knowledge` is rejected, and the bus stops delivering it.
 - Readiness does not wait for Knowledge to answer.
 
 ## Privacy deletion
 
 A privacy deletion removes the outbox rows of the erased record, but it keeps every removal that Knowledge has not acknowledged.
+
+Apart from that, the service deletes a removal 7 days after its last publish when Knowledge answered `applied`. A refused removal stays.
 
 Tests: `crates/instagram-archive/tests/removal_ack.rs`, `crates/instagram-archive/tests/removal_ack_gauges.rs`, `services/instagram-archive/tests/deletion_acks.rs`.

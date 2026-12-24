@@ -56,7 +56,7 @@ pub mod provider_budget;
 /// The production public-resolution surface over Meta's `instagram_oembed`.
 pub mod public_surface;
 /// Social-source publishing: snapshot construction, transactional outbox
-/// appends, and the at-least-once publisher loop over a transport seam.
+/// appends, and what the outbox needs beside the relay of the runtime crate.
 pub mod publishing;
 /// Finite recent-capture public re-resolution jobs and budget admission.
 pub mod re_resolution;
@@ -75,8 +75,8 @@ pub use capability::{
     retention_after_observation,
 };
 pub use command_capture::{
-    BrowserCaptureCommand, BrowserCaptureIngested, CommandCaptureError,
-    decode_browser_capture_command,
+    BROWSER_CAPTURE_CONSUMER, BrowserCaptureCommand, BrowserCaptureHandler, BrowserCaptureIngested,
+    CommandCaptureError, decode_browser_capture_command,
 };
 pub use config::{
     AdminConfig, BusConfig, Config, ConfigError, DataExportConfig, Limits, OAuthConfig,
@@ -84,10 +84,7 @@ pub use config::{
 };
 pub use database::{Database, PersistenceError};
 pub use permalink::{CanonicalPermalink, PermalinkError, PermalinkKind};
-pub use publishing::{
-    EventTransport, FactKind, PRODUCER_NAME, PublishError, PublisherHealth, SOCIAL_PLATFORM,
-    TransportError, UndeliverableClass, source_identity,
-};
+pub use publishing::{FactKind, PRODUCER_NAME, PublishError, SOCIAL_PLATFORM, source_identity};
 pub use resolution::{
     NormalizeError, NormalizedMedia, OEMBED_PARSER_VERSION, PublicSurface, ResolutionError,
     ResolutionOutcome, StoredResolution, SurfaceOutcome, kind_media_type, normalize,

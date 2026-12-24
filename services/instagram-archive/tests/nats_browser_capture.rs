@@ -8,10 +8,12 @@
 use std::time::Duration;
 
 use async_nats::jetstream;
-use futures_util::StreamExt as _;
 use ratatoskr_instagram_archive::test_support::TestDatabase;
-use ratatoskr_instagram_archive_service::command_consumer::consume_one;
+use ratatoskr_instagram_archive_service::RuntimeState;
+use ratatoskr_instagram_archive_service::bus::{command_consumer, command_processor};
+use ratatoskr_service_runtime::Supervisor;
 use serde_json::json;
+use tokio_util::sync::CancellationToken;
 
 const COMMAND_ID: &str = "01991000-0000-7000-8000-000000000011";
 const OPERATION_ID: &str = "01991000-0000-7000-8000-000000000012";
@@ -51,7 +53,7 @@ async fn preprovisioned_durable_persists_and_acknowledges_one_browser_capture() 
     let client = async_nats::connect(url)
         .await
         .expect("the isolated broker connects");
-    let context = jetstream::new(client);
+    let context = jetstream::new(client.clone());
     let stream = context
         .create_stream(jetstream::stream::Config {
             name: "ratatoskr_commands".to_owned(),
@@ -60,7 +62,7 @@ async fn preprovisioned_durable_persists_and_acknowledges_one_browser_capture() 
         })
         .await
         .expect("the privileged fixture creates the command stream");
-    let consumer: jetstream::consumer::PullConsumer = stream
+    let mut consumer: jetstream::consumer::PullConsumer = stream
         .create_consumer(jetstream::consumer::pull::Config {
             durable_name: Some("ratatoskr_instagram_browser_capture".to_owned()),
             filter_subject: "cmd.instagram.capture.requested.v1".to_owned(),
@@ -79,28 +81,38 @@ async fn preprovisioned_durable_persists_and_acknowledges_one_browser_capture() 
     let test = TestDatabase::create()
         .await
         .expect("a disposable archive database");
-    let mut messages = consumer
-        .messages()
+    let mut supervisor = Supervisor::new(
+        RuntimeState::new().tasks().clone(),
+        CancellationToken::new(),
+    );
+    supervisor.spawn_consumer(
+        client,
+        command_consumer(),
+        command_processor(&test.database).expect("the processor"),
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let info = consumer.info().await.expect("consumer info answers");
+        if info.num_pending == 0 && info.num_ack_pending == 0 && info.delivered.stream_sequence > 0
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the supervised consumer never finished the command: {info:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    supervisor
+        .drain(Duration::from_secs(10))
         .await
-        .expect("the durable receives deliveries");
-    let message = tokio::time::timeout(Duration::from_secs(2), messages.next())
-        .await
-        .expect("the preprovisioned durable delivers promptly")
-        .expect("the durable has one message")
-        .expect("the delivery is valid");
-    consume_one(&test.database, &message).await;
-    tokio::time::sleep(Duration::from_millis(50)).await;
+        .expect("the consumer stops cleanly");
 
     let captures: i64 = sqlx::query_scalar("select count(*) from instagram_archive.captures")
         .fetch_one(test.database.pool())
         .await
         .expect("capture count answers");
     assert_eq!(captures, 1);
-    let info = consumer.get_info().await.expect("consumer info answers");
-    assert_eq!(
-        info.num_ack_pending, 0,
-        "the durable has no unacknowledged delivery"
-    );
     test.cleanup()
         .await
         .expect("the disposable database is removed");

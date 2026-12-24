@@ -1,5 +1,6 @@
 //! Social-source publishing: snapshot construction from stored rows,
-//! transactional outbox appends, and the at-least-once publisher loop.
+//! transactional outbox appends, and the repeats of an unacknowledged removal. The relay itself is the
+//! one of `ratatoskr-service-runtime`.
 //!
 //! Every published field is read back from storage; nothing is carried over
 //! from request payloads, so a published snapshot can never claim more than
@@ -21,26 +22,23 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 mod data_export;
-mod health;
 mod operation_report;
-mod pump;
+mod outbox;
 mod removal_ack;
 mod snapshot_digest;
+mod upkeep;
 
 pub(crate) use data_export::append_fact as append_data_export_fact;
-pub use health::PublisherHealth;
 pub(crate) use operation_report::append_operation_report;
-pub use pump::{
-    EventTransport, OUTBOX_DELIVERED_TOTAL, OUTBOX_FAILED_TOTAL, OUTBOX_PUBLISHER_FAILING_TOTAL,
-    OUTBOX_REDELIVERED_TOTAL, OUTBOX_UNDELIVERABLE_TOTAL, OUTBOX_UNPUBLISHED_DEPTH, PassSummary,
-    PassVerdict, TransportError, UndeliverableClass, run_once,
-};
 pub use removal_ack::{
-    AckOutcome, OLDEST_UNACKNOWLEDGED_TOMBSTONE_AGE_SECONDS, REMOVAL_EVENT_TYPE, ResendPolicy,
+    AckOutcome, OLDEST_UNACKNOWLEDGED_TOMBSTONE_AGE_SECONDS, REMOVAL_SUBJECT, ResendPolicy,
     TOMBSTONE_REFUSED_TOTAL, TOMBSTONE_RESENT_TOTAL, UNACKNOWLEDGED_TOMBSTONES,
-    UnacknowledgedRemovals, acknowledge, unacknowledged_removals,
+    UnacknowledgedRemovals, acknowledge, queue_due_removals, unacknowledged_removals,
 };
 pub use snapshot_digest::snapshot_content_digest;
+pub use upkeep::{
+    KEEP_FINISHED, OUTBOX_UNDELIVERABLE, OUTBOX_UNPUBLISHED_DEPTH, delete_finished, refresh_gauges,
+};
 
 /// The platform token every published snapshot carries.
 pub const SOCIAL_PLATFORM: &str = "instagram";
@@ -154,19 +152,17 @@ pub async fn append_own_media_facts(
             published_at,
         )?;
         let digest_hex = digest.hex.to_string();
-        let prior: Vec<(String, Option<String>)> = sqlx::query_as(
-            "select event_type,
-                    payload #>> '{payload,source,content_digest,hex}' as content_digest
-             from instagram_archive.outbox_events
-             where aggregate_type = 'media' and aggregate_id = $1
-             order by occurred_at, event_id",
+        let prior: Vec<Option<String>> = sqlx::query_scalar(
+            "select payload #>> '{payload,source,content_digest,hex}'
+             from instagram_archive.outbox
+             where aggregate_type = 'media' and aggregate_id = $1",
         )
         .bind(media_id)
         .fetch_all(&mut *transaction)
         .await?;
         if prior
             .iter()
-            .any(|(_, prior_digest)| prior_digest.as_deref() == Some(&digest_hex))
+            .any(|prior_digest| prior_digest.as_deref() == Some(&digest_hex))
         {
             continue;
         }
@@ -249,23 +245,10 @@ pub async fn append_own_media_facts(
                 instant_from_time(captured_at, media_id)?,
             )?
         };
-        let event_id = envelope_event_id(&payload_value)?;
-        let result = sqlx::query(
-            "insert into instagram_archive.outbox_events
-             (event_id, event_type, aggregate_type, aggregate_id, payload,
-              correlation_id, causation_id, occurred_at)
-             values ($1, $2, 'media', $3, $4, $5, null, $6)
-             on conflict do nothing",
-        )
-        .bind(event_id)
-        .bind(kind.event_type())
-        .bind(media_id)
-        .bind(payload_value)
-        .bind(event_id)
-        .bind(captured_at)
-        .execute(&mut *transaction)
-        .await?;
-        if result.rows_affected() == 1 {
+        if outbox::append(transaction, "media", media_id, payload_value)
+            .await?
+            .is_some()
+        {
             appended = appended.saturating_add(1);
         }
     }
@@ -326,15 +309,6 @@ pub enum FactKind {
     Updated,
 }
 
-impl FactKind {
-    fn event_type(self) -> &'static str {
-        match self {
-            Self::Captured => SocialSourceCaptured::EVENT_TYPE,
-            Self::Updated => SocialSourceUpdated::EVENT_TYPE,
-        }
-    }
-}
-
 /// Appends one social-source fact to the outbox inside the caller's open
 /// transaction, so the fact commits or aborts with the state change it
 /// describes. The stored payload is the complete canonical envelope, so a
@@ -374,23 +348,21 @@ pub async fn append_fact(
         )?
     };
 
-    let event_id = envelope_event_id(&payload_value)?;
-    sqlx::query(
-        "insert into instagram_archive.outbox_events \
-         (event_id, event_type, aggregate_type, aggregate_id, payload, correlation_id, \
-          causation_id, occurred_at) \
-         values ($1, $2, 'capture', $3, $4, $5, null, $6)",
-    )
-    .bind(event_id)
-    .bind(kind.event_type())
-    .bind(capture_id)
-    .bind(payload_value)
-    // The column is a bare uuid; the namespaced form travels inside the envelope.
-    .bind(event_id)
-    .bind(time::OffsetDateTime::now_utc())
-    .execute(&mut *transaction)
-    .await?;
-    Ok(event_id)
+    append_new(transaction, "capture", capture_id, payload_value).await
+}
+
+/// Queues an envelope that nothing can have queued before, because its event id is new.
+async fn append_new(
+    transaction: &mut PgConnection,
+    aggregate_type: &'static str,
+    aggregate_id: Uuid,
+    envelope: serde_json::Value,
+) -> Result<Uuid, PublishError> {
+    outbox::append(transaction, aggregate_type, aggregate_id, envelope)
+        .await?
+        .ok_or_else(|| {
+            PublishError::ContractViolation(aggregate_id, "the fact is already queued".to_owned())
+        })
 }
 
 /// The id the envelope carries, which is also the outbox row id and the `Nats-Msg-Id` the relay
@@ -528,29 +500,7 @@ pub(crate) async fn append_source_removal_fact(
         extensions: Extensions::default(),
     };
     let payload_value = envelope_value_at(&payload, &source_uuid, &owner_value, removed_at)?;
-    let event_id = envelope_event_id(&payload_value)?;
-    sqlx::query(
-        "insert into instagram_archive.outbox_events \
-         (event_id, event_type, aggregate_type, aggregate_id, payload, correlation_id, \
-          causation_id, occurred_at) \
-         values ($1, $2, $3, $4, $5, $6, null, $7)",
-    )
-    .bind(event_id)
-    .bind(SocialSourceRemoved::EVENT_TYPE)
-    .bind(aggregate_type)
-    .bind(aggregate_id)
-    .bind(payload_value)
-    .bind(event_id)
-    .bind(
-        time::OffsetDateTime::parse(
-            &payload.removed_at.to_wire(),
-            &time::format_description::well_known::Rfc3339,
-        )
-        .map_err(|error| text_violation(aggregate_id, error))?,
-    )
-    .execute(&mut *transaction)
-    .await?;
-    Ok(event_id)
+    append_new(transaction, aggregate_type, aggregate_id, payload_value).await
 }
 
 /// Reads stored rows back into one truthful snapshot.

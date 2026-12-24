@@ -81,6 +81,7 @@ The other rules are:
 - A redelivery adds nothing.
 - A second operation for the same permalink gets its own row on the same capture. If that capture is `unavailable`, it returns to `accepted` with zero resolution attempts.
 - A command that names an operation and an owner, but a permalink that the service cannot map, gets one terminal `failed` report with code `social.source.unavailable`, not retryable, in the transaction of its inbox claim. No capture exists, so the report aggregates on the operation.
+- A command that cannot be read or breaks its contract is rejected: the inbox records it and the bus stops delivering it.
 - A database failure is not a rejection. The inbox claim rolls back, the delivery is retried and no report exists.
 
 Tests: `crates/instagram-archive/tests/permalink.rs`, `crates/instagram-archive/tests/capture.rs`, `crates/instagram-archive/tests/browser_command.rs`, `services/instagram-archive/tests/capture_api.rs`.

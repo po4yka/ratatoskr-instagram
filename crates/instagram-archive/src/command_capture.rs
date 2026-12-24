@@ -2,21 +2,22 @@
 
 use ratatoskr_event_envelope::CommandEnvelope;
 use ratatoskr_identifiers::{ContentDigest, OperationId};
+use ratatoskr_service_runtime::{BoxError, Handler, Incoming, Outcome};
 use ratatoskr_social_contracts::{
     AcquisitionMethod, SavedAuthority, SocialCaptureProvider, SocialCaptureRequested,
     SourceUnavailability, queued_report, unavailable_report,
 };
+use sqlx::{PgConnection, PgTransaction};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::Database;
 use crate::capture::{
     CaptureError, CaptureRequest, CaptureSubmission, ClientSource, submit_capture_in_transaction,
 };
 use crate::publishing::{PublishError, append_operation_report};
 
 /// Stable inbox identity for Platform's Instagram browser-capture command.
-const BROWSER_CAPTURE_CONSUMER: &str = "ratatoskr-instagram-browser-capture";
+pub const BROWSER_CAPTURE_CONSUMER: &str = "ratatoskr-instagram-browser-capture";
 
 /// A validated browser capture that can be persisted by the Instagram owner.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,13 +83,11 @@ impl From<PublishError> for CommandCaptureError {
     }
 }
 
-/// The durable result of accepting one at-least-once command delivery.
+/// What one command did to the archive.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BrowserCaptureIngested {
-    /// A previously unseen delivery preserved or reused one explicit capture.
+    /// The command preserved or reused one explicit capture.
     Preserved(CaptureSubmission),
-    /// The command delivery had already completed in this consumer's inbox.
-    Duplicate,
     /// The command named an operation and an owner but a permalink this
     /// service cannot map; the operation received a terminal failure report.
     Rejected,
@@ -141,81 +140,81 @@ pub fn decode_browser_capture_command(
     })
 }
 
-impl Database {
-    /// Persists one validated Instagram browser-capture command exactly once.
-    ///
-    /// The inbox claim is held open until the capture is stored, so a failed
-    /// capture transaction does not suppress a broker redelivery. The capture
-    /// itself remains idempotent by its owned `(user_ref, canonical_url)` key.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CommandCaptureError`] for an invalid command or a failed
-    /// archive transaction.
-    pub async fn ingest_browser_capture_command(
-        &self,
-        subject: &str,
-        envelope_json: &[u8],
-    ) -> Result<BrowserCaptureIngested, CommandCaptureError> {
-        let command = decode_browser_capture_command(subject, envelope_json)?;
-        let mut transaction = self.pool().begin().await?;
-        let claimed: Option<(i32,)> = sqlx::query_as(
-            "insert into instagram_archive.inbox_events \
-             (consumer_name, event_id, consumed_at, handler_outcome) \
-             values ($1, $2, now(), 'processed') \
-             on conflict do nothing returning 1",
-        )
-        .bind(BROWSER_CAPTURE_CONSUMER)
-        .bind(command.command_id)
-        .fetch_optional(&mut *transaction)
-        .await?;
-        if claimed.is_none() {
-            transaction.commit().await?;
-            return Ok(BrowserCaptureIngested::Duplicate);
+/// Persists one validated Instagram browser-capture command in the caller's transaction.
+///
+/// The transaction also holds the inbox row of the delivery, so a failed capture does not suppress a
+/// redelivery. The capture itself remains idempotent by its owned `(user_ref, canonical_url)` key.
+///
+/// # Errors
+///
+/// Returns [`CommandCaptureError`] for an invalid command or a failed archive statement.
+pub async fn apply_browser_capture_command(
+    transaction: &mut PgConnection,
+    subject: &str,
+    envelope_json: &[u8],
+) -> Result<BrowserCaptureIngested, CommandCaptureError> {
+    let command = decode_browser_capture_command(subject, envelope_json)?;
+    let request = CaptureRequest {
+        user_ref: command.user_ref,
+        url: command.original_permalink.clone(),
+        captured_at: command.captured_at,
+        client_source: command.client_source,
+        note: None,
+        client_idempotency_key: Some(command.idempotency_key.hex.to_string()),
+    };
+    let submission = match submit_capture_in_transaction(transaction, &request).await {
+        Ok(submission) => submission,
+        // The command names an operation and an owner but a permalink this service cannot
+        // map. Dropping it silently would leave the operation open until Platform's stale
+        // reaper, so it is answered with a terminal report (S10 CD2).
+        Err(CaptureError::InvalidUrl(_)) => {
+            let report = unavailable_report(
+                OperationId(command.operation_id),
+                SourceUnavailability::Inaccessible,
+            )
+            .map_err(|error| rejected_report_error(command.operation_id, &error))?;
+            append_operation_report(
+                transaction,
+                None,
+                command.user_ref,
+                command.command_id,
+                &report,
+            )
+            .await?;
+            return Ok(BrowserCaptureIngested::Rejected);
         }
+        Err(error) => return Err(error.into()),
+    };
+    record_operation(transaction, &command, submission.record().capture_id).await?;
+    Ok(BrowserCaptureIngested::Preserved(submission))
+}
 
-        let submission = match submit_capture_in_transaction(
-            &mut transaction,
-            &CaptureRequest {
-                user_ref: command.user_ref,
-                url: command.original_permalink.clone(),
-                captured_at: command.captured_at,
-                client_source: command.client_source,
-                note: None,
-                client_idempotency_key: Some(command.idempotency_key.hex.to_string()),
-            },
-        )
-        .await
-        {
-            Ok(submission) => submission,
-            // The command names an operation and an owner but a permalink this service cannot
-            // map. Dropping it silently would leave the operation open until Platform's stale
-            // reaper, so it is answered with a terminal report (S10 CD2).
-            Err(CaptureError::InvalidUrl(_)) => {
-                let report = unavailable_report(
-                    OperationId(command.operation_id),
-                    SourceUnavailability::Inaccessible,
-                )
-                .map_err(|error| rejected_report_error(command.operation_id, &error))?;
-                append_operation_report(
-                    &mut transaction,
-                    None,
-                    command.user_ref,
-                    command.command_id,
-                    &report,
-                )
-                .await?;
-                mark_inbox_outcome(&mut transaction, command.command_id, "rejected").await?;
-                transaction.commit().await?;
-                return Ok(BrowserCaptureIngested::Rejected);
+/// Applies the commands of the browser-capture durable, each in the transaction of its inbox row.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct BrowserCaptureHandler;
+
+impl Handler for BrowserCaptureHandler {
+    /// A failure of the archive is transient and the bus delivers the command again. An invalid
+    /// command can never succeed, so it is rejected and the bus stops delivering it.
+    async fn handle(
+        &self,
+        transaction: &mut PgTransaction<'_>,
+        message: &Incoming,
+    ) -> Result<Outcome, BoxError> {
+        match apply_browser_capture_command(transaction, &message.subject, &message.payload).await {
+            Ok(BrowserCaptureIngested::Preserved(_)) => Ok(Outcome::Applied),
+            Ok(BrowserCaptureIngested::Rejected) => Ok(Outcome::Rejected),
+            Err(
+                error @ (CommandCaptureError::Capture(_)
+                | CommandCaptureError::Persistence(_)
+                | CommandCaptureError::Report(_)),
+            ) => Err(error.into()),
+            Err(error) => {
+                // The class only, never the content (XR-021 CONTRACTS.md S02 rule 7).
+                tracing::warn!(%error, "an invalid Instagram command is rejected");
+                Ok(Outcome::Rejected)
             }
-            Err(error) => return Err(error.into()),
-        };
-        let capture_id = submission.record().capture_id;
-        record_operation(&mut transaction, &command, capture_id).await?;
-        mark_inbox_outcome(&mut transaction, command.command_id, "processed").await?;
-        transaction.commit().await?;
-        Ok(BrowserCaptureIngested::Preserved(submission))
+        }
     }
 }
 
@@ -227,7 +226,7 @@ impl Database {
 /// keeps its retry schedule unless it has none; a `resolved` capture is left alone and its new
 /// operation is reported without a refetch.
 async fn record_operation(
-    transaction: &mut sqlx::PgConnection,
+    transaction: &mut PgConnection,
     command: &BrowserCaptureCommand,
     capture_id: Uuid,
 ) -> Result<(), CommandCaptureError> {
@@ -267,23 +266,6 @@ async fn record_operation(
         )
         .await?;
     }
-    Ok(())
-}
-
-async fn mark_inbox_outcome(
-    transaction: &mut sqlx::PgConnection,
-    command_id: Uuid,
-    outcome: &str,
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "update instagram_archive.inbox_events set handler_outcome = $3 \
-         where consumer_name = $1 and event_id = $2",
-    )
-    .bind(BROWSER_CAPTURE_CONSUMER)
-    .bind(command_id)
-    .bind(outcome)
-    .execute(&mut *transaction)
-    .await?;
     Ok(())
 }
 

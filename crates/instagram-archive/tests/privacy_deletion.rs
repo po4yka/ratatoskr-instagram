@@ -161,7 +161,7 @@ async fn lifecycle_counts(pool: &sqlx::PgPool) -> (i64, i64, i64, i64) {
         "select \
            (select count(*) from instagram_archive.captures), \
            (select count(*) from instagram_archive.deletion_operations), \
-           (select count(*) from instagram_archive.outbox_events), \
+           (select count(*) from instagram_archive.outbox), \
            (select count(*) from instagram_archive.blob_deletion_tasks)",
     )
     .fetch_one(pool)
@@ -295,8 +295,8 @@ async fn deleting_one_duplicate_capture_preserves_shared_source_and_emits_no_rem
            (select count(*) from instagram_archive.media where media_id = $1), \
            (select count(*) from instagram_archive.media_revisions where media_id = $1), \
            (select count(*) from instagram_archive.raw_records where raw_record_id = $2), \
-           (select count(*) from instagram_archive.outbox_events \
-            where event_type = 'social.source.removed.v1')",
+           (select count(*) from instagram_archive.outbox \
+            where subject = 'evt.social.source.removed.v1')",
     )
     .bind(media_id)
     .bind(raw_record_id)
@@ -451,8 +451,8 @@ async fn deleting_final_capture_commits_complete_erasure_audit_blob_work_and_one
            (select count(*) from instagram_archive.media_revisions where media_id = $2), \
            (select count(*) from instagram_archive.raw_records where raw_record_id = $3), \
            (select count(*) from instagram_archive.local_source_removals where operation_id = $4), \
-           (select count(*) from instagram_archive.outbox_events \
-            where event_type = 'social.source.removed.v1' and aggregate_id = $1)",
+           (select count(*) from instagram_archive.outbox \
+            where subject = 'evt.social.source.removed.v1' and aggregate_id = $1)",
     )
     .bind(capture_id)
     .bind(media_id)
@@ -670,8 +670,8 @@ async fn connection_only_sources_each_emit_one_removal_and_completed_replay_is_i
         "select \
            (select count(*) from instagram_archive.accounts where account_id = $1), \
            (select count(*) from instagram_archive.media where account_id = $1), \
-           (select count(*) from instagram_archive.outbox_events \
-            where event_type = 'social.source.removed.v1'), \
+           (select count(*) from instagram_archive.outbox \
+            where subject = 'evt.social.source.removed.v1'), \
            (select count(*) from instagram_archive.local_source_removals \
             where operation_id = $2), \
            (select count(*) from instagram_archive.deletion_operations \

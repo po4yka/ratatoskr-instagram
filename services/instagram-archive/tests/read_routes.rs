@@ -306,7 +306,7 @@ async fn the_source_id_of_a_post_is_the_one_its_facts_carry() {
 
     let published = sqlx::query(
         "select payload #>> '{payload,source,social_source_id}' as id
-         from instagram_archive.outbox_events where event_type = 'social.source.captured.v1'",
+         from instagram_archive.outbox where subject = 'evt.social.source.captured.v1'",
     )
     .fetch_all(database.pool())
     .await

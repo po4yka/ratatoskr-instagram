@@ -1,7 +1,7 @@
 //! A removal Instagram published is kept and published again until Knowledge acknowledges it
-//! (XR-021 CONTRACTS.md R5-11 rule 4): the pass sends the same bytes again under the same
+//! (XR-021 CONTRACTS.md R5-11 rule 4): the relay sends the same bytes again under the same
 //! `Nats-Msg-Id`, the consumer of the Edge-provisioned durable `ratatoskr_instagram_deletion_acks`
-//! ends the resend, and a message that cannot be attributed to Knowledge is terminated.
+//! ends the repeats, and a message that cannot be attributed to Knowledge is rejected.
 //!
 //! The round trip and the identity tests run a private broker that enforces the shipped stanza;
 //! the message-handling tests use the shared `JetStream` fixture with a fresh durable each.
@@ -14,6 +14,8 @@
 
 #[path = "support/stanza.rs"]
 mod stanza;
+#[path = "deletion_acks/supervision.rs"]
+mod supervision;
 
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -21,19 +23,17 @@ use std::time::{Duration, Instant};
 use async_nats::jetstream;
 use futures_util::StreamExt as _;
 use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle};
-use ratatoskr_instagram_archive::publishing::{ResendPolicy, run_once};
+use ratatoskr_instagram_archive::publishing::{ResendPolicy, queue_due_removals, refresh_gauges};
 use ratatoskr_instagram_archive::test_support::TestDatabase;
-use ratatoskr_instagram_archive::{BusConfig, Database};
-use ratatoskr_instagram_archive_service::RuntimeState;
-use ratatoskr_instagram_archive_service::deletion_acks::{
-    AcksError, AcksSummary, DURABLE, EVENTS_STREAM, FILTER_SUBJECT, consume_deletion_acks,
-    ensure_acks_consumer,
+use ratatoskr_instagram_archive::{BusConfig, Database, PublisherConfig};
+use ratatoskr_instagram_archive_service::bus::{
+    ACKS_DURABLE, ACKS_STREAM, ACKS_SUBJECT, acks_consumer, acks_processor, connect_bus, relay,
 };
-use ratatoskr_instagram_archive_service::nats_transport::{NatsEventTransport, connect_bus};
-use ratatoskr_instagram_archive_service::relay::relay_outbox;
+use ratatoskr_instagram_archive_service::{RuntimeState, tasks};
+use ratatoskr_service_runtime::{ComponentState, ConsumerSpec, PassReport, Supervisor};
 use ratatoskr_social_contracts::RemovalReason;
 use stanza::{ACK_SUBJECT, KNOWLEDGE_INBOX_PREFIX, StanzaBroker};
-use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 const OWNER: &str = "user:018f0000-0000-7000-8000-000000000005";
@@ -129,8 +129,8 @@ async fn removal_of(database: &Database, owner: Uuid) -> Uuid {
         .await
         .expect("the tombstone is recorded");
     sqlx::query_scalar(
-        "select event_id from instagram_archive.outbox_events \
-         where aggregate_id = $1 and event_type = 'social.source.removed.v1'",
+        "select message_id from instagram_archive.outbox \
+         where aggregate_id = $1 and subject = 'evt.social.source.removed.v1'",
     )
     .bind(capture_id)
     .fetch_one(database.pool())
@@ -203,39 +203,58 @@ impl Answer {
     }
 }
 
-/// A running consumer whose summary is read when it stops.
-struct Running {
-    stop: tokio::sync::watch::Sender<bool>,
-    handle: JoinHandle<Result<AcksSummary, AcksError>>,
-}
+/// The consumer of the acknowledgements under its supervisor.
+struct Running(Supervisor);
 
 impl Running {
-    fn start(context: &jetstream::Context, database: &Database, durable: &str) -> Self {
-        let (stop, mut stopped) = tokio::sync::watch::channel(false);
-        let (context, database, durable) = (context.clone(), database.clone(), durable.to_owned());
-        let handle = tokio::spawn(async move {
-            consume_deletion_acks(&context, &database, EVENTS_STREAM, &durable, async move {
-                let _ = stopped.wait_for(|requested| *requested).await;
-            })
-            .await
-        });
-        Self { stop, handle }
+    fn start(client: &async_nats::Client, database: &Database, spec: ConsumerSpec) -> Self {
+        let mut supervisor = Supervisor::new(
+            RuntimeState::new().tasks().clone(),
+            CancellationToken::new(),
+        );
+        supervisor.spawn_consumer(
+            client.clone(),
+            spec,
+            acks_processor(database).expect("the processor"),
+        );
+        Self(supervisor)
     }
 
-    async fn finish(self) -> AcksSummary {
-        let _ = self.stop.send(true);
-        self.handle
+    async fn finish(self) {
+        self.0
+            .drain(Duration::from_secs(10))
             .await
-            .expect("the consumer task does not panic")
-            .expect("the consumer stops cleanly")
+            .expect("the consumer stops cleanly");
     }
+}
+
+/// `(applied, skipped, rejected)` acknowledgements that the inbox recorded.
+async fn outcomes(database: &Database) -> (i64, i64, i64) {
+    sqlx::query_as(
+        "select count(*) filter (where outcome = 'applied'), \
+                count(*) filter (where outcome = 'skipped'), \
+                count(*) filter (where outcome = 'rejected') \
+         from instagram_archive.inbox where consumer = 'ratatoskr-instagram-deletion-acks'",
+    )
+    .fetch_one(database.pool())
+    .await
+    .expect("the inbox is readable")
+}
+
+/// One pass of the relay of the service.
+async fn relay_pass(database: &Database, client: &async_nats::Client) -> PassReport {
+    relay(database, client.clone(), &PublisherConfig::default())
+        .expect("the relay")
+        .pass(&CancellationToken::new())
+        .await
+        .expect("the relay pass runs")
 }
 
 /// `(acknowledged, outcome, resend_count)` of a row.
 async fn row_state(database: &Database, id: Uuid) -> (bool, Option<String>, i32) {
     sqlx::query_as(
         "select acknowledged_at is not null, ack_outcome, resend_count \
-         from instagram_archive.outbox_events where event_id = $1",
+         from instagram_archive.outbox where message_id = $1",
     )
     .bind(id)
     .fetch_one(database.pool())
@@ -265,7 +284,7 @@ async fn wait_until_consumed(
     sequence: u64,
 ) -> jetstream::consumer::Info {
     let consumer: jetstream::consumer::Consumer<jetstream::consumer::pull::Config> = context
-        .get_consumer_from_stream(durable, EVENTS_STREAM)
+        .get_consumer_from_stream(durable, ACKS_STREAM)
         .await
         .expect("the durable exists");
     let deadline = Instant::now() + Duration::from_secs(15);
@@ -311,20 +330,36 @@ fn durable_config(
 /// Edge's side on the shared broker: the stream and one fresh durable of the right shape.
 struct Fixture {
     test: TestDatabase,
+    client: async_nats::Client,
     context: jetstream::Context,
     durable: String,
 }
 
+impl Fixture {
+    /// The specification of the service, under the name of this test's durable.
+    fn spec(&self) -> ConsumerSpec {
+        ConsumerSpec::new(
+            ACKS_STREAM,
+            &self.durable,
+            [ACKS_SUBJECT],
+            Duration::from_secs(30),
+        )
+    }
+
+    fn consume(&self) -> Running {
+        Running::start(&self.client, &self.test.database, self.spec())
+    }
+}
+
 async fn fixture() -> Fixture {
     let test = TestDatabase::create().await.expect("a disposable database");
-    let context = jetstream::new(
-        async_nats::connect(nats_url())
-            .await
-            .expect("the test broker connects"),
-    );
+    let client = async_nats::connect(nats_url())
+        .await
+        .expect("the test broker connects");
+    let context = jetstream::new(client.clone());
     let events = context
         .get_or_create_stream(jetstream::stream::Config {
-            name: EVENTS_STREAM.to_owned(),
+            name: ACKS_STREAM.to_owned(),
             subjects: vec!["evt.>".to_owned()],
             ..jetstream::stream::Config::default()
         })
@@ -334,22 +369,28 @@ async fn fixture() -> Fixture {
     events
         .create_consumer(durable_config(
             &durable,
-            FILTER_SUBJECT,
+            ACKS_SUBJECT,
             Duration::from_secs(30),
         ))
         .await
         .expect("Edge provisions the durable");
     Fixture {
         test,
+        client,
         context,
         durable,
     }
 }
 
-/// Edge's and the service's contexts on a private broker that runs the shipped stanza, whose
+/// Edge's context and the service's connection on a private broker that runs the shipped stanza, whose
 /// events stream has a duplicate window of 200 ms so a test can see the second copy of a message
 /// id. The production window is 120 s, which is why the production resend delay defaults to 600 s.
-async fn private_contexts(broker: &StanzaBroker) -> (jetstream::Context, jetstream::Context) {
+///
+/// Edge provisions the durable of the service with `ack_wait`.
+async fn private_bus(
+    broker: &StanzaBroker,
+    ack_wait: Duration,
+) -> (jetstream::Context, async_nats::Client) {
     let administrator =
         async_nats::ConnectOptions::with_nkey(broker.administrator_seed().to_owned())
             .connect(broker.url())
@@ -358,7 +399,7 @@ async fn private_contexts(broker: &StanzaBroker) -> (jetstream::Context, jetstre
     let edge = jetstream::new(administrator);
     let events = edge
         .get_or_create_stream(jetstream::stream::Config {
-            name: EVENTS_STREAM.to_owned(),
+            name: ACKS_STREAM.to_owned(),
             subjects: vec!["evt.>".to_owned()],
             duplicate_window: Duration::from_millis(200),
             ..jetstream::stream::Config::default()
@@ -368,7 +409,7 @@ async fn private_contexts(broker: &StanzaBroker) -> (jetstream::Context, jetstre
     events
         .create_consumer(jetstream::consumer::pull::Config {
             deliver_policy: jetstream::consumer::DeliverPolicy::All,
-            ..durable_config(DURABLE, FILTER_SUBJECT, Duration::from_secs(30))
+            ..durable_config(ACKS_DURABLE, ACKS_SUBJECT, ack_wait)
         })
         .await
         .expect("Edge provisions the durable");
@@ -378,7 +419,7 @@ async fn private_contexts(broker: &StanzaBroker) -> (jetstream::Context, jetstre
     })
     .await
     .expect("the service connects under the shipped stanza");
-    (edge, jetstream::new(client))
+    (edge, client)
 }
 
 async fn knowledge_context(broker: &StanzaBroker) -> jetstream::Context {
@@ -422,18 +463,17 @@ async fn an_unacknowledged_removal_is_published_again_until_knowledge_acknowledg
     let _serial = ONE_AT_A_TIME.lock().await;
     let (_, metrics) = telemetry();
     let broker = StanzaBroker::start();
-    let (edge, context) = private_contexts(&broker).await;
+    let (edge, client) = private_bus(&broker, Duration::from_secs(30)).await;
     let test = TestDatabase::create().await.expect("a disposable database");
     let id = removal_of(&test.database, owner_uuid()).await;
-    let transport = NatsEventTransport::new(context.clone());
     let policy = ResendPolicy::new(Duration::from_millis(400), Duration::from_secs(4));
-    let consumer = Running::start(&context, &test.database, DURABLE);
+    let consumer = Running::start(&client, &test.database, acks_consumer());
 
     eprintln!("transcript: pass 1, the removal {id} is published");
-    let first = run_once(test.database.pool(), &transport, 16, policy)
+    assert_eq!(relay_pass(&test.database, &client).await.published, 1);
+    refresh_gauges(&test.database)
         .await
-        .expect("the first pass");
-    assert_eq!((first.delivered, first.resent), (1, 0));
+        .expect("the gauges are refreshed");
     assert_eq!(
         row_state(&test.database, id).await,
         (false, None, 0),
@@ -446,14 +486,15 @@ async fn an_unacknowledged_removal_is_published_again_until_knowledge_acknowledg
 
     eprintln!("transcript: no acknowledgement; waiting past resend_after and the duplicate window");
     tokio::time::sleep(Duration::from_millis(600)).await;
-    let again = run_once(test.database.pool(), &transport, 16, policy)
+    let queued = queue_due_removals(test.database.pool(), policy)
         .await
-        .expect("the resend pass");
-    assert_eq!((again.delivered, again.resent), (0, 1));
+        .expect("the due removals are queued");
+    assert_eq!(queued, 1);
+    assert_eq!(relay_pass(&test.database, &client).await.published, 1);
     eprintln!("transcript: pass 2 published the stored bytes again");
 
     let mut stream = edge
-        .get_stream(EVENTS_STREAM)
+        .get_stream(ACKS_STREAM)
         .await
         .expect("the events stream is readable");
     let info = stream.info().await.expect("the stream has info");
@@ -477,18 +518,15 @@ async fn an_unacknowledged_removal_is_published_again_until_knowledge_acknowledg
     assert_eq!(outcome.as_deref(), Some("applied"));
     assert_eq!(resends, 1);
 
-    tokio::time::sleep(Duration::from_millis(600)).await;
-    sqlx::query(
-        "update instagram_archive.outbox_events set next_resend_at = now() where event_id = $1",
-    )
-    .bind(id)
-    .execute(test.database.pool())
-    .await
-    .expect("the resend is made due");
-    let after = run_once(test.database.pool(), &transport, 16, policy)
+    tokio::time::sleep(Duration::from_millis(1_000)).await;
+    let queued = queue_due_removals(test.database.pool(), policy)
         .await
-        .expect("the pass after the answer");
-    assert_eq!(after.resent, 0, "the acknowledgement ended the resend");
+        .expect("the due removals are queued");
+    assert_eq!(queued, 0, "the acknowledgement ended the repeats");
+    assert_eq!(relay_pass(&test.database, &client).await.published, 0);
+    refresh_gauges(&test.database)
+        .await
+        .expect("the gauges are refreshed");
     eprintln!("transcript: pass 3 resent nothing");
     let info = stream.info().await.expect("the stream has info");
     assert_eq!(info.state.messages, 3, "two copies and the acknowledgement");
@@ -497,8 +535,8 @@ async fn an_unacknowledged_removal_is_published_again_until_knowledge_acknowledg
         "the gauge moves down once Knowledge answered"
     );
 
-    let summary = consumer.finish().await;
-    assert_eq!(summary.applied, 1);
+    consumer.finish().await;
+    assert_eq!(outcomes(&test.database).await, (1, 0, 0));
     test.cleanup().await.expect("cleanup drops the database");
 }
 
@@ -508,16 +546,9 @@ async fn a_refused_acknowledgement_stops_the_resend_raises_an_error_and_counts()
     let (logs, metrics) = telemetry();
     let fixture = fixture().await;
     let id = removal_of(&fixture.test.database, owner_uuid()).await;
-    let transport = NatsEventTransport::new(fixture.context.clone());
-    run_once(
-        fixture.test.database.pool(),
-        &transport,
-        16,
-        ResendPolicy::default(),
-    )
-    .await
-    .expect("the removal is published");
-    let consumer = Running::start(&fixture.context, &fixture.test.database, &fixture.durable);
+    let pass = relay_pass(&fixture.test.database, &fixture.client).await;
+    assert_eq!(pass.published, 1);
+    let consumer = fixture.consume();
 
     let sequence = publish(
         &fixture.context,
@@ -527,11 +558,11 @@ async fn a_refused_acknowledgement_stops_the_resend_raises_an_error_and_counts()
     .await;
     let (acknowledged, outcome, _) = wait_for_acknowledgement(&fixture.test.database, id).await;
     wait_until_consumed(&fixture.context, &fixture.durable, sequence).await;
-    let summary = consumer.finish().await;
+    consumer.finish().await;
 
     assert!(acknowledged, "a refusal ends the resend too");
     assert_eq!(outcome.as_deref(), Some("refused"));
-    assert_eq!(summary.refused, 1);
+    assert_eq!(outcomes(&fixture.test.database).await, (1, 0, 0));
     let refusal = logs
         .text()
         .lines()
@@ -562,7 +593,7 @@ async fn acknowledgements_that_name_no_open_removal_are_acknowledged_and_ignored
     let _serial = ONE_AT_A_TIME.lock().await;
     let fixture = fixture().await;
     let id = removal_of(&fixture.test.database, owner_uuid()).await;
-    let consumer = Running::start(&fixture.context, &fixture.test.database, &fixture.durable);
+    let consumer = fixture.consume();
 
     let mut last = 0;
     for answer in [
@@ -579,13 +610,9 @@ async fn acknowledgements_that_name_no_open_removal_are_acknowledged_and_ignored
         last = publish(&fixture.context, ACK_SUBJECT, answer.document()).await;
     }
     let info = wait_until_consumed(&fixture.context, &fixture.durable, last).await;
-    let summary = consumer.finish().await;
+    consumer.finish().await;
 
-    assert_eq!(summary.ignored, 3, "{summary:?}");
-    assert_eq!(
-        (summary.applied, summary.refused, summary.terminated),
-        (0, 0, 0)
-    );
+    assert_eq!(outcomes(&fixture.test.database).await, (0, 3, 0));
     assert_eq!(
         info.num_redelivered, 0,
         "each message was acknowledged once"
@@ -597,7 +624,7 @@ async fn acknowledgements_that_name_no_open_removal_are_acknowledged_and_ignored
     );
 
     // The right tenant, family and id do end it, and a repeat changes nothing.
-    let consumer = Running::start(&fixture.context, &fixture.test.database, &fixture.durable);
+    let consumer = fixture.consume();
     publish(
         &fixture.context,
         ACK_SUBJECT,
@@ -611,8 +638,8 @@ async fn acknowledgements_that_name_no_open_removal_are_acknowledged_and_ignored
     )
     .await;
     wait_until_consumed(&fixture.context, &fixture.durable, last).await;
-    let summary = consumer.finish().await;
-    assert_eq!((summary.applied, summary.ignored), (1, 1), "{summary:?}");
+    consumer.finish().await;
+    assert_eq!(outcomes(&fixture.test.database).await, (1, 4, 0));
     assert_eq!(
         row_state(&fixture.test.database, id).await.1.as_deref(),
         Some("applied"),
@@ -626,11 +653,11 @@ async fn acknowledgements_that_name_no_open_removal_are_acknowledged_and_ignored
 }
 
 #[tokio::test]
-async fn messages_that_are_not_a_valid_knowledge_acknowledgement_are_terminated() {
+async fn messages_that_are_not_a_valid_knowledge_acknowledgement_are_rejected() {
     let _serial = ONE_AT_A_TIME.lock().await;
     let fixture = fixture().await;
     let id = removal_of(&fixture.test.database, owner_uuid()).await;
-    let consumer = Running::start(&fixture.context, &fixture.test.database, &fixture.durable);
+    let consumer = fixture.consume();
 
     let mut wrong_type: serde_json::Value =
         serde_json::from_str(&Answer::applied(id).document()).expect("a document");
@@ -656,13 +683,13 @@ async fn messages_that_are_not_a_valid_knowledge_acknowledgement_are_terminated(
         last = publish(&fixture.context, ACK_SUBJECT, body).await;
     }
     let info = wait_until_consumed(&fixture.context, &fixture.durable, last).await;
-    let summary = consumer.finish().await;
+    consumer.finish().await;
 
-    assert_eq!(summary.terminated, 5, "{summary:?}");
-    assert_eq!((summary.applied, summary.ignored), (0, 0));
+    // The first body names no message, so the inbox cannot record it.
+    assert_eq!(outcomes(&fixture.test.database).await, (0, 0, 4));
     assert_eq!(
         info.num_redelivered, 0,
-        "a terminated message is never redelivered"
+        "a rejected message is never redelivered"
     );
     assert_eq!(
         row_state(&fixture.test.database, id).await,
@@ -677,120 +704,21 @@ async fn messages_that_are_not_a_valid_knowledge_acknowledgement_are_terminated(
 }
 
 #[tokio::test]
-async fn a_durable_with_another_filter_or_ack_wait_refuses_to_become_ready() {
-    let _serial = ONE_AT_A_TIME.lock().await;
-    let context = jetstream::new(
-        async_nats::connect(nats_url())
-            .await
-            .expect("the test broker connects"),
-    );
-    let events = context
-        .get_or_create_stream(jetstream::stream::Config {
-            name: EVENTS_STREAM.to_owned(),
-            subjects: vec!["evt.>".to_owned()],
-            ..jetstream::stream::Config::default()
-        })
-        .await
-        .expect("the events stream exists");
-    let suffix = Uuid::now_v7().simple();
-    let good = format!("instagram_deletion_acks_good_{suffix}");
-    let other_filter = format!("instagram_deletion_acks_filter_{suffix}");
-    let other_wait = format!("instagram_deletion_acks_wait_{suffix}");
-    for config in [
-        durable_config(&good, FILTER_SUBJECT, Duration::from_secs(30)),
-        durable_config(&other_filter, "evt.knowledge.>", Duration::from_secs(30)),
-        durable_config(&other_wait, FILTER_SUBJECT, Duration::from_secs(10)),
-    ] {
-        events
-            .create_consumer(config)
-            .await
-            .expect("the durable exists");
-    }
-
-    ensure_acks_consumer(&context, EVENTS_STREAM, &good)
-        .await
-        .expect("a durable of the right shape verifies");
-    for wrong in [&other_filter, &other_wait] {
-        ensure_acks_consumer(&context, EVENTS_STREAM, wrong)
-            .await
-            .expect_err("a durable of another shape is refused");
-    }
-    ensure_acks_consumer(&context, EVENTS_STREAM, &format!("absent_{suffix}"))
-        .await
-        .expect_err("an absent durable is refused: the client never creates one");
-
-    let test = TestDatabase::create().await.expect("a disposable database");
-    consume_deletion_acks(
-        &context,
-        &test.database,
-        EVENTS_STREAM,
-        &other_wait,
-        std::future::pending(),
-    )
-    .await
-    .expect_err("the consumer verifies the durable before it reads");
-    test.cleanup().await.expect("cleanup drops the database");
-}
-
-#[tokio::test]
-async fn readiness_stays_green_while_knowledge_never_answers() {
-    let _serial = ONE_AT_A_TIME.lock().await;
-    let broker = StanzaBroker::start();
-    let (edge, context) = private_contexts(&broker).await;
-    let test = TestDatabase::create().await.expect("a disposable database");
-    let id = removal_of(&test.database, owner_uuid()).await;
-    let runtime = Arc::new(RuntimeState::new());
-    runtime.mark_startup_complete();
-    runtime.set_bus_running();
-    let relay = tokio::spawn(relay_outbox(
-        test.database.clone(),
-        NatsEventTransport::new(context),
-        Duration::from_millis(50),
-        16,
-        ResendPolicy::new(Duration::from_millis(400), Duration::from_millis(800)),
-        runtime.publisher_health(),
-    ));
-
-    tokio::time::sleep(Duration::from_secs(3)).await;
-
-    let (acknowledged, _, resends) = row_state(&test.database, id).await;
-    assert!(!acknowledged, "Knowledge never answered");
-    assert!(
-        resends >= 3,
-        "the removal keeps being published again, the delay doubling to the cap: {resends}"
-    );
-    assert!(
-        runtime.is_ready(),
-        "a Knowledge outage never makes the service unready"
-    );
-    let stream = edge
-        .get_stream(EVENTS_STREAM)
-        .await
-        .expect("the events stream is readable");
-    let copies: Vec<_> = stored_copies(&stream, 3).await;
-    assert!(
-        copies.iter().all(|copy| copy.0 == id.to_string()),
-        "every copy carries the same Nats-Msg-Id"
-    );
-    relay.abort();
-    test.cleanup().await.expect("cleanup drops the database");
-}
-
-#[tokio::test]
 async fn the_identity_can_fetch_from_its_own_durable_and_from_no_sibling() {
     let _serial = ONE_AT_A_TIME.lock().await;
     let broker = StanzaBroker::start();
-    let (edge, context) = private_contexts(&broker).await;
+    let (edge, client) = private_bus(&broker, Duration::from_secs(30)).await;
+    let context = jetstream::new(client);
     for sibling in [
         "ratatoskr_x_deletion_acks",
         "ratatoskr_threads_deletion_acks",
     ] {
-        edge.get_stream(EVENTS_STREAM)
+        edge.get_stream(ACKS_STREAM)
             .await
             .expect("the events stream exists")
             .create_consumer(durable_config(
                 sibling,
-                FILTER_SUBJECT,
+                ACKS_SUBJECT,
                 Duration::from_secs(30),
             ))
             .await
@@ -805,7 +733,7 @@ async fn the_identity_can_fetch_from_its_own_durable_and_from_no_sibling() {
 
     let own: jetstream::consumer::PullConsumer = tokio::time::timeout(
         Duration::from_secs(10),
-        context.get_consumer_from_stream(DURABLE, EVENTS_STREAM),
+        context.get_consumer_from_stream(ACKS_DURABLE, ACKS_STREAM),
     )
     .await
     .expect("the own durable answers")
@@ -835,7 +763,7 @@ async fn the_identity_can_fetch_from_its_own_durable_and_from_no_sibling() {
             Duration::from_secs(3),
             context.get_consumer_from_stream::<jetstream::consumer::pull::Config, _, _>(
                 sibling,
-                EVENTS_STREAM,
+                ACKS_STREAM,
             ),
         )
         .await;

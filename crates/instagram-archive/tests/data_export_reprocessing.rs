@@ -307,7 +307,7 @@ async fn dry_run_does_not_change_database_blob_outbox_or_checkpoint_state() {
            (select count(*) from instagram_archive.import_runs), \
            (select count(*) from instagram_archive.export_reprocessing_runs), \
            (select count(*) from instagram_archive.export_reprocessing_items), \
-           (select count(*) from instagram_archive.outbox_events)",
+           (select count(*) from instagram_archive.outbox)",
     )
     .fetch_one(test.database.pool())
     .await
@@ -345,7 +345,7 @@ async fn dry_run_does_not_change_database_blob_outbox_or_checkpoint_state() {
            (select count(*) from instagram_archive.import_runs), \
            (select count(*) from instagram_archive.export_reprocessing_runs), \
            (select count(*) from instagram_archive.export_reprocessing_items), \
-           (select count(*) from instagram_archive.outbox_events)",
+           (select count(*) from instagram_archive.outbox)",
     )
     .fetch_one(test.database.pool())
     .await

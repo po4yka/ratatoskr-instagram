@@ -1,85 +1,110 @@
-//! A `social.source.removed.v1` fact is kept and published again until Knowledge acknowledges it
-//! (XR-021 CONTRACTS.md R5-11 rule 4): the state machine of the outbox row and the resend pass,
-//! against a disposable `PostgreSQL` database and a recording transport.
+//! A `social.source.removed.v1` fact is kept and queued again until Knowledge acknowledges it
+//! (XR-021 CONTRACTS.md R5-11 rule 4): the state of the outbox row, the repeats through the relay of
+//! the runtime crate and the deletion of finished rows, against a disposable `PostgreSQL` database.
 
 #![allow(
     clippy::expect_used,
     reason = "the disposable database assertions are the integration contract"
 )]
 
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use ratatoskr_instagram_archive::privacy_deletion::{
     DeletionRequest, DeletionStore, DeletionTarget,
 };
 use ratatoskr_instagram_archive::publishing::{
-    AckOutcome, PassVerdict, REMOVAL_EVENT_TYPE, ResendPolicy, acknowledge, run_once,
+    AckOutcome, KEEP_FINISHED, REMOVAL_SUBJECT, ResendPolicy, acknowledge, delete_finished,
+    queue_due_removals,
 };
 use ratatoskr_instagram_archive::test_support::TestDatabase;
-use ratatoskr_instagram_archive::{EventTransport, TransportError};
+use ratatoskr_service_runtime::{PublishError, Publisher, Relay, RelaySettings};
 use serde_json::json;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
+
+const REPORT_SUBJECT: &str = "evt.platform.operation.reported.v1";
+const CAPTURED_SUBJECT: &str = "evt.social.source.captured.v1";
 
 /// The delay and cap every test uses: the 30 second configuration minimum and a 100 second cap.
 const POLICY: ResendPolicy = ResendPolicy::new(Duration::from_secs(30), Duration::from_secs(100));
 
-/// Records every delivery and fails them all while `refusing` is set.
-#[derive(Default)]
-struct RecordingTransport {
-    deliveries: Mutex<Vec<(Uuid, String)>>,
-    refusing: AtomicBool,
-}
+/// A message id and its bytes.
+type Delivery = (String, Vec<u8>);
 
-impl RecordingTransport {
-    fn refusing() -> Self {
-        let transport = Self::default();
-        transport.refusing.store(true, Ordering::Release);
-        transport
-    }
+/// Accepts every message and records it.
+#[derive(Clone, Default)]
+struct Recorder(Arc<Mutex<Vec<Delivery>>>);
 
-    fn deliveries(&self) -> Vec<(Uuid, String)> {
-        self.deliveries.lock().expect("the lock").clone()
-    }
-}
-
-impl EventTransport for RecordingTransport {
-    fn deliver(
-        &self,
-        event_id: Uuid,
-        envelope_json: &str,
-    ) -> impl Future<Output = Result<(), TransportError>> {
-        if self.refusing.load(Ordering::Acquire) {
-            return std::future::ready(Err(TransportError::Transient(
-                "the broker refused".to_owned(),
-            )));
-        }
-        self.deliveries
+impl Recorder {
+    fn deliveries(&self) -> Vec<Delivery> {
+        self.0
             .lock()
-            .expect("the lock")
-            .push((event_id, envelope_json.to_owned()));
-        std::future::ready(Ok(()))
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
+}
+
+impl Publisher for Recorder {
+    fn publish(
+        &self,
+        _subject: &str,
+        message_id: &str,
+        payload: Vec<u8>,
+    ) -> impl Future<Output = Result<u64, PublishError>> + Send {
+        let mut deliveries = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        deliveries.push((message_id.to_owned(), payload));
+        std::future::ready(Ok(1))
+    }
+}
+
+/// One pass of the relay as the service configures it: it keeps every published row.
+async fn relay_pass(test: &TestDatabase, publisher: &Recorder) -> u32 {
+    let settings = RelaySettings {
+        keep_published: None,
+        ..RelaySettings::default()
+    };
+    Relay::new(
+        test.database.pool().clone(),
+        test.database.outbox().expect("the outbox"),
+        publisher.clone(),
+        settings,
+    )
+    .pass(&CancellationToken::new())
+    .await
+    .expect("the relay pass runs")
+    .published
+}
+
+async fn queue_due(test: &TestDatabase) -> u64 {
+    queue_due_removals(test.database.pool(), POLICY)
+        .await
+        .expect("the due removals are queued")
+}
+
+async fn answer(test: &TestDatabase, id: Uuid, tenant: &str, outcome: AckOutcome) -> bool {
+    let mut connection = test.database.pool().acquire().await.expect("a connection");
+    acknowledge(&mut connection, id, tenant, outcome)
+        .await
+        .expect("the acknowledgement is accepted")
 }
 
 fn tenant(owner: Uuid) -> String {
     format!("user:{owner}")
 }
 
-/// Inserts one unpublished outbox row of `event_type` whose envelope names `owner` as its tenant.
-async fn insert_row(test: &TestDatabase, event_id: Uuid, owner: Uuid, event_type: &str) {
+/// Queues one message on `subject` whose envelope names `owner` as its tenant.
+async fn insert_row(test: &TestDatabase, message_id: Uuid, owner: Uuid, subject: &str) {
     sqlx::query(
-        "insert into instagram_archive.outbox_events \
-         (event_id, event_type, aggregate_type, aggregate_id, payload, occurred_at) \
-         values ($1, $2, 'capture', $3, $4, now())",
+        "insert into instagram_archive.outbox \
+         (message_id, subject, aggregate_type, aggregate_id, payload) \
+         values ($1, $2, 'capture', $3, $4)",
     )
-    .bind(event_id)
-    .bind(event_type)
+    .bind(message_id)
+    .bind(subject)
     .bind(Uuid::now_v7())
     .bind(json!({
-        "event_id": event_id.to_string(),
-        "event_type": event_type,
+        "event_id": message_id.to_string(),
         "tenant_id": tenant(owner),
         "payload": {"marker": "the stored bytes"}
     }))
@@ -88,215 +113,154 @@ async fn insert_row(test: &TestDatabase, event_id: Uuid, owner: Uuid, event_type
     .expect("the outbox row is inserted");
 }
 
-async fn make_resend_due(test: &TestDatabase, event_id: Uuid) {
+/// Moves the last publish of a row into the past instead of waiting.
+async fn published_ago(test: &TestDatabase, message_id: Uuid, seconds: f64) {
     sqlx::query(
-        "update instagram_archive.outbox_events \
-         set next_resend_at = now() - interval '1 second' where event_id = $1",
+        "update instagram_archive.outbox \
+         set published_at = clock_timestamp() - make_interval(secs => $2) \
+         where message_id = $1 and published_at is not null",
     )
-    .bind(event_id)
+    .bind(message_id)
+    .bind(seconds)
     .execute(test.database.pool())
     .await
-    .expect("the resend is made due");
+    .expect("the publish time is moved");
 }
 
-/// A published removal that Knowledge has not acknowledged and whose first resend is due.
-async fn published_due_removal(test: &TestDatabase, event_id: Uuid, owner: Uuid) {
-    insert_row(test, event_id, owner, REMOVAL_EVENT_TYPE).await;
-    let transport = RecordingTransport::default();
-    run_once(test.database.pool(), &transport, 16, POLICY)
-        .await
-        .expect("the publishing pass runs");
-    make_resend_due(test, event_id).await;
-}
-
-/// `(resend_count, seconds until next_resend_at, acknowledged, outcome)` of one row.
-async fn schedule(test: &TestDatabase, event_id: Uuid) -> (i32, Option<f64>, bool, Option<String>) {
+/// `(published, resend_count, acknowledged, outcome)` of one row.
+async fn state(test: &TestDatabase, message_id: Uuid) -> (bool, i32, bool, Option<String>) {
     sqlx::query_as(
-        "select resend_count, \
-                extract(epoch from next_resend_at - now())::float8, \
-                acknowledged_at is not null, ack_outcome \
-         from instagram_archive.outbox_events where event_id = $1",
+        "select published_at is not null, resend_count, acknowledged_at is not null, ack_outcome \
+         from instagram_archive.outbox where message_id = $1",
     )
-    .bind(event_id)
+    .bind(message_id)
     .fetch_one(test.database.pool())
     .await
     .expect("the row is readable")
 }
 
 #[tokio::test]
-async fn publishing_a_removal_arms_the_first_resend() {
+async fn a_due_removal_is_published_again_and_the_wait_doubles_to_the_cap() {
     let test = TestDatabase::create().await.expect("a disposable database");
-    let owner = Uuid::now_v7();
     let removal = Uuid::now_v7();
-    let report = Uuid::now_v7();
-    insert_row(&test, removal, owner, REMOVAL_EVENT_TYPE).await;
-    insert_row(&test, report, owner, "platform.operation.reported.v1").await;
+    insert_row(&test, removal, Uuid::now_v7(), REMOVAL_SUBJECT).await;
+    let publisher = Recorder::default();
+    assert_eq!(relay_pass(&test, &publisher).await, 1);
 
-    let pass = run_once(
-        test.database.pool(),
-        &RecordingTransport::default(),
-        16,
-        POLICY,
-    )
-    .await
-    .expect("the pass runs");
-    assert_eq!(pass.delivered, 2);
+    // The waits are 30, 60 and then 100 seconds: the cap, not 120.
+    for (repeats, wait) in [(0, 30.0), (1, 60.0), (2, 100.0), (3, 100.0)] {
+        published_ago(&test, removal, wait - 2.0).await;
+        assert_eq!(queue_due(&test).await, 0, "{wait} s have not passed");
+        assert_eq!(state(&test, removal).await, (true, repeats, false, None));
 
-    let armed: (bool,) = sqlx::query_as(
-        "select next_resend_at = published_at + interval '30 seconds' \
-         from instagram_archive.outbox_events where event_id = $1",
-    )
-    .bind(removal)
-    .fetch_one(test.database.pool())
-    .await
-    .expect("the removal is readable");
-    assert!(
-        armed.0,
-        "the first resend is due one delay after the first copy"
-    );
-    let other: (Option<f64>,) = sqlx::query_as(
-        "select extract(epoch from next_resend_at)::float8 \
-         from instagram_archive.outbox_events where event_id = $1",
-    )
-    .bind(report)
-    .fetch_one(test.database.pool())
-    .await
-    .expect("the report is readable");
-    assert_eq!(other.0, None, "only a removal is armed for a resend");
-    test.cleanup().await.expect("cleanup");
-}
-
-#[tokio::test]
-async fn a_due_removal_is_published_again_and_the_delay_doubles_to_the_cap() {
-    let test = TestDatabase::create().await.expect("a disposable database");
-    let owner = Uuid::now_v7();
-    let removal = Uuid::now_v7();
-    insert_row(&test, removal, owner, REMOVAL_EVENT_TYPE).await;
-    let transport = RecordingTransport::default();
-    run_once(test.database.pool(), &transport, 16, POLICY)
-        .await
-        .expect("the first pass publishes");
-    let (published_at,): (time::OffsetDateTime,) = sqlx::query_as(
-        "select published_at from instagram_archive.outbox_events where event_id = $1",
-    )
-    .bind(removal)
-    .fetch_one(test.database.pool())
-    .await
-    .expect("the row is readable");
-
-    let early = run_once(test.database.pool(), &transport, 16, POLICY)
-        .await
-        .expect("the early pass runs");
-    assert_eq!(
-        early.resent, 0,
-        "nothing is due before the delay has passed"
-    );
-    assert_eq!(transport.deliveries().len(), 1);
-
-    // After the first copy the delays are 30 (the old count 0), 60, then 100 (the cap, not 120).
-    for (resent_so_far, expected_wait) in [(1, 30.0), (2, 60.0), (3, 100.0)] {
-        make_resend_due(&test, removal).await;
-        let pass = run_once(test.database.pool(), &transport, 16, POLICY)
-            .await
-            .expect("the resend pass runs");
-        assert_eq!((pass.resent, pass.resend_failed, pass.delivered), (1, 0, 0));
-        let (count, wait, acknowledged, _) = schedule(&test, removal).await;
-        assert_eq!(count, resent_so_far);
-        assert!(!acknowledged);
-        let wait = wait.expect("the next resend is scheduled");
-        assert!(
-            (expected_wait - 2.0..=expected_wait).contains(&wait),
-            "resend {resent_so_far} is followed by a wait of {expected_wait} s, saw {wait}"
+        published_ago(&test, removal, wait + 1.0).await;
+        assert_eq!(queue_due(&test).await, 1, "{wait} s have passed");
+        assert_eq!(
+            state(&test, removal).await,
+            (false, repeats + 1, false, None)
         );
+        assert_eq!(
+            queue_due(&test).await,
+            0,
+            "a removal that waits for the bus is not queued twice"
+        );
+        assert_eq!(relay_pass(&test, &publisher).await, 1);
     }
 
-    let deliveries = transport.deliveries();
-    assert_eq!(deliveries.len(), 4, "the first copy and three resends");
+    let deliveries = publisher.deliveries();
+    assert_eq!(deliveries.len(), 5, "the first copy and four repeats");
     assert!(
         deliveries.iter().all(|delivery| delivery == &deliveries[0]),
-        "every copy carries the same event id and the same stored bytes"
+        "every copy carries the same message id and the same stored bytes"
     );
-    assert_eq!(deliveries[0].0, removal);
-    let (still_published,): (time::OffsetDateTime,) = sqlx::query_as(
-        "select published_at from instagram_archive.outbox_events where event_id = $1",
-    )
-    .bind(removal)
-    .fetch_one(test.database.pool())
-    .await
-    .expect("the row is readable");
-    assert_eq!(
-        still_published, published_at,
-        "a resend never moves published_at"
-    );
+    assert_eq!(deliveries[0].0, removal.to_string());
     test.cleanup().await.expect("cleanup");
 }
 
 #[tokio::test]
-async fn an_applied_or_refused_acknowledgement_ends_the_resend() {
+async fn only_a_removal_is_queued_again() {
+    let test = TestDatabase::create().await.expect("a disposable database");
+    let (report, fact) = (Uuid::now_v7(), Uuid::now_v7());
+    insert_row(&test, report, Uuid::now_v7(), REPORT_SUBJECT).await;
+    insert_row(&test, fact, Uuid::now_v7(), CAPTURED_SUBJECT).await;
+    assert_eq!(relay_pass(&test, &Recorder::default()).await, 2);
+    for row in [report, fact] {
+        published_ago(&test, row, 1_000_000.0).await;
+    }
+    assert_eq!(queue_due(&test).await, 0);
+    assert!(state(&test, report).await.0 && state(&test, fact).await.0);
+    test.cleanup().await.expect("cleanup");
+}
+
+#[tokio::test]
+async fn a_repeated_removal_does_not_look_like_an_old_message_that_waits_for_the_bus() {
+    let test = TestDatabase::create().await.expect("a disposable database");
+    let removal = Uuid::now_v7();
+    insert_row(&test, removal, Uuid::now_v7(), REMOVAL_SUBJECT).await;
+    relay_pass(&test, &Recorder::default()).await;
+    sqlx::query(
+        "update instagram_archive.outbox set enqueued_at = now() - interval '1 day', \
+         attempt_count = 2, last_error = 'publish_failed'",
+    )
+    .execute(test.database.pool())
+    .await
+    .expect("the first publish was slow");
+    published_ago(&test, removal, 31.0).await;
+    assert_eq!(queue_due(&test).await, 1);
+
+    let mut connection = test.database.pool().acquire().await.expect("a connection");
+    let stats = test
+        .database
+        .outbox()
+        .expect("the outbox")
+        .stats(&mut connection)
+        .await
+        .expect("the outbox is counted");
+    assert_eq!((stats.pending, stats.undeliverable), (1, 0));
+    assert!(
+        stats.oldest_pending_seconds.is_some_and(|age| age < 60),
+        "the age starts again with the repeat: {stats:?}"
+    );
+    let attempts: i32 = sqlx::query_scalar("select attempt_count from instagram_archive.outbox")
+        .fetch_one(&mut *connection)
+        .await
+        .expect("the row is readable");
+    assert_eq!(attempts, 0, "the attempts start again too");
+    drop(connection);
+    test.cleanup().await.expect("cleanup");
+}
+
+#[tokio::test]
+async fn an_applied_or_refused_acknowledgement_ends_the_repeats() {
     let test = TestDatabase::create().await.expect("a disposable database");
     let owner = Uuid::now_v7();
-    let applied = Uuid::now_v7();
-    let refused = Uuid::now_v7();
-    published_due_removal(&test, applied, owner).await;
-    published_due_removal(&test, refused, owner).await;
+    let (applied, refused) = (Uuid::now_v7(), Uuid::now_v7());
+    for removal in [applied, refused] {
+        insert_row(&test, removal, owner, REMOVAL_SUBJECT).await;
+    }
+    relay_pass(&test, &Recorder::default()).await;
 
-    assert!(
-        acknowledge(
-            test.database.pool(),
-            applied,
-            &tenant(owner),
-            AckOutcome::Applied
-        )
-        .await
-        .expect("the acknowledgement is recorded")
-    );
-    assert!(
-        acknowledge(
-            test.database.pool(),
-            refused,
-            &tenant(owner),
-            AckOutcome::Refused
-        )
-        .await
-        .expect("the refusal is recorded")
+    assert!(answer(&test, applied, &tenant(owner), AckOutcome::Applied).await);
+    assert!(answer(&test, refused, &tenant(owner), AckOutcome::Refused).await);
+    assert_eq!(
+        state(&test, applied).await,
+        (true, 0, true, Some("applied".to_owned()))
     );
     assert_eq!(
-        (
-            schedule(&test, applied).await.2,
-            schedule(&test, applied).await.3
-        ),
-        (true, Some("applied".to_owned()))
-    );
-    assert_eq!(
-        (
-            schedule(&test, refused).await.2,
-            schedule(&test, refused).await.3
-        ),
-        (true, Some("refused".to_owned()))
+        state(&test, refused).await,
+        (true, 0, true, Some("refused".to_owned()))
     );
 
-    let transport = RecordingTransport::default();
-    let pass = run_once(test.database.pool(), &transport, 16, POLICY)
-        .await
-        .expect("the pass runs");
-    assert_eq!(
-        pass.resent, 0,
-        "an acknowledged removal is never published again"
-    );
-    assert_eq!(transport.deliveries(), [] as [(Uuid, String); 0]);
+    for removal in [applied, refused] {
+        published_ago(&test, removal, 1_000.0).await;
+    }
+    assert_eq!(queue_due(&test).await, 0);
 
     assert!(
-        !acknowledge(
-            test.database.pool(),
-            applied,
-            &tenant(owner),
-            AckOutcome::Refused
-        )
-        .await
-        .expect("a duplicate acknowledgement is accepted"),
+        !answer(&test, applied, &tenant(owner), AckOutcome::Refused).await,
         "a second acknowledgement of one row changes nothing"
     );
-    assert_eq!(schedule(&test, applied).await.3, Some("applied".to_owned()));
+    assert_eq!(state(&test, applied).await.3, Some("applied".to_owned()));
     test.cleanup().await.expect("cleanup");
 }
 
@@ -304,87 +268,75 @@ async fn an_applied_or_refused_acknowledgement_ends_the_resend() {
 async fn an_acknowledgement_for_another_owner_or_an_unknown_id_changes_nothing() {
     let test = TestDatabase::create().await.expect("a disposable database");
     let owner = Uuid::now_v7();
-    let removal = Uuid::now_v7();
-    let report = Uuid::now_v7();
-    published_due_removal(&test, removal, owner).await;
-    insert_row(&test, report, owner, "platform.operation.reported.v1").await;
+    let (removal, report) = (Uuid::now_v7(), Uuid::now_v7());
+    insert_row(&test, removal, owner, REMOVAL_SUBJECT).await;
+    insert_row(&test, report, owner, REPORT_SUBJECT).await;
 
     for (id, tenant_ref) in [
         (removal, tenant(Uuid::now_v7())),
         (Uuid::now_v7(), tenant(owner)),
         (report, tenant(owner)),
     ] {
-        assert!(
-            !acknowledge(test.database.pool(), id, &tenant_ref, AckOutcome::Applied)
-                .await
-                .expect("the acknowledgement is accepted and ignored")
-        );
+        assert!(!answer(&test, id, &tenant_ref, AckOutcome::Applied).await);
     }
+    assert!(!state(&test, removal).await.2, "the removal is still open");
     assert!(
-        !schedule(&test, removal).await.2,
-        "the removal is still open"
-    );
-    assert!(
-        !schedule(&test, report).await.2,
+        !state(&test, report).await.2,
         "a row that is not a removal is never acknowledged"
     );
     assert!(
-        acknowledge(
-            test.database.pool(),
-            removal,
-            &tenant(owner),
-            AckOutcome::Applied
-        )
-        .await
-        .expect("the owner's acknowledgement is recorded"),
+        answer(&test, removal, &tenant(owner), AckOutcome::Applied).await,
         "the row was open and only the owner's acknowledgement closes it"
     );
     test.cleanup().await.expect("cleanup");
 }
 
 #[tokio::test]
-async fn a_failed_republish_backs_off_without_touching_the_schedule() {
+async fn only_finished_rows_that_nothing_reads_are_deleted() {
     let test = TestDatabase::create().await.expect("a disposable database");
     let owner = Uuid::now_v7();
-    let removal = Uuid::now_v7();
-    published_due_removal(&test, removal, owner).await;
-    let before = schedule(&test, removal).await;
+    let [report, recent, fact, open, applied, refused] =
+        std::array::from_fn::<Uuid, 6, _>(|_| Uuid::now_v7());
+    for (id, subject) in [
+        (report, REPORT_SUBJECT),
+        (recent, REPORT_SUBJECT),
+        (fact, CAPTURED_SUBJECT),
+        (open, REMOVAL_SUBJECT),
+        (applied, REMOVAL_SUBJECT),
+        (refused, REMOVAL_SUBJECT),
+    ] {
+        insert_row(&test, id, owner, subject).await;
+    }
+    relay_pass(&test, &Recorder::default()).await;
+    answer(&test, applied, &tenant(owner), AckOutcome::Applied).await;
+    answer(&test, refused, &tenant(owner), AckOutcome::Refused).await;
+    let old = KEEP_FINISHED.as_secs_f64() + 60.0;
+    for id in [report, fact, open, applied, refused] {
+        published_ago(&test, id, old).await;
+    }
+    // A report that the bus never took is not finished, however old it is.
+    let pending = Uuid::now_v7();
+    insert_row(&test, pending, owner, REPORT_SUBJECT).await;
 
-    let transport = RecordingTransport::refusing();
-    let pass = run_once(test.database.pool(), &transport, 16, POLICY)
+    let deleted = delete_finished(test.database.pool(), KEEP_FINISHED, 1)
         .await
-        .expect("the pass runs");
+        .expect("the finished rows are deleted");
+    assert_eq!(deleted, 1, "the limit holds");
+    let deleted = delete_finished(test.database.pool(), KEEP_FINISHED, 100)
+        .await
+        .expect("the finished rows are deleted");
+    assert_eq!(deleted, 1);
 
+    let mut kept: Vec<Uuid> = sqlx::query_scalar("select message_id from instagram_archive.outbox")
+        .fetch_all(test.database.pool())
+        .await
+        .expect("the outbox is readable");
+    kept.sort_unstable();
+    let mut wanted = [recent, fact, open, refused, pending];
+    wanted.sort_unstable();
     assert_eq!(
-        (pass.resent, pass.resend_failed, pass.failed, pass.verdict),
-        (0, 1, 0, PassVerdict::Healthy),
-        "a refused republish is counted on its own and never flips the verdict"
-    );
-    let (count, _, acknowledged, _) = schedule(&test, removal).await;
-    assert_eq!((count, acknowledged), (before.0, false));
-    let (published, attempts, backed_off): (bool, i32, bool) = sqlx::query_as(
-        "select published_at is not null, attempt_count, next_attempt_at > now() \
-         from instagram_archive.outbox_events where event_id = $1",
-    )
-    .bind(removal)
-    .fetch_one(test.database.pool())
-    .await
-    .expect("the row is readable");
-    assert!(published, "a failed republish leaves the row published");
-    assert_eq!(attempts, 1);
-    assert!(backed_off, "the existing failure backoff applies");
-
-    let again = run_once(
-        test.database.pool(),
-        &RecordingTransport::default(),
-        16,
-        POLICY,
-    )
-    .await
-    .expect("the next pass runs");
-    assert_eq!(
-        again.resent, 0,
-        "the backoff keeps the row out of the next pass"
+        kept, wanted,
+        "the old report and the applied removal are gone"
     );
     test.cleanup().await.expect("cleanup");
 }
@@ -392,19 +344,19 @@ async fn a_failed_republish_backs_off_without_touching_the_schedule() {
 /// Inserts a row with explicit acknowledgement columns and returns the database's refusal.
 async fn insert_with_ack_columns(
     test: &TestDatabase,
-    event_type: &str,
+    subject: &str,
     acknowledged: bool,
     outcome: Option<&str>,
 ) -> Option<String> {
     let result = sqlx::query(
-        "insert into instagram_archive.outbox_events \
-         (event_id, event_type, aggregate_type, aggregate_id, payload, occurred_at, \
+        "insert into instagram_archive.outbox \
+         (message_id, subject, aggregate_type, aggregate_id, payload, \
           acknowledged_at, ack_outcome) \
-         values ($1, $2, 'capture', $3, '{}', now(), \
+         values ($1, $2, 'capture', $3, '{}', \
                  case when $4 then now() end, $5)",
     )
     .bind(Uuid::now_v7())
-    .bind(event_type)
+    .bind(subject)
     .bind(Uuid::now_v7())
     .bind(acknowledged)
     .bind(outcome)
@@ -417,76 +369,64 @@ async fn insert_with_ack_columns(
 async fn the_database_refuses_acknowledgement_state_on_the_wrong_rows() {
     let test = TestDatabase::create().await.expect("a disposable database");
 
-    let other_type = insert_with_ack_columns(
-        &test,
-        "platform.operation.reported.v1",
-        true,
-        Some("applied"),
-    )
-    .await
-    .expect("another event type cannot carry an acknowledgement");
+    let other_type = insert_with_ack_columns(&test, REPORT_SUBJECT, true, Some("applied"))
+        .await
+        .expect("another event type cannot carry an acknowledgement");
     assert!(
-        other_type.contains("outbox_events_resend_removal_only_check"),
+        other_type.contains("outbox_only_a_removal_is_acknowledged"),
         "{other_type}"
     );
 
-    let unpaired = insert_with_ack_columns(&test, REMOVAL_EVENT_TYPE, false, Some("applied"))
+    let unpaired = insert_with_ack_columns(&test, REMOVAL_SUBJECT, false, Some("applied"))
         .await
         .expect("an outcome needs an acknowledgement");
-    assert!(
-        unpaired.contains("outbox_events_ack_pair_check"),
-        "{unpaired}"
-    );
-    let unknown = insert_with_ack_columns(&test, REMOVAL_EVENT_TYPE, true, Some("ignored"))
+    assert!(unpaired.contains("outbox_ack_is_whole"), "{unpaired}");
+    let unknown = insert_with_ack_columns(&test, REMOVAL_SUBJECT, true, Some("ignored"))
         .await
         .expect("the outcome vocabulary is closed");
-    assert!(
-        unknown.contains("outbox_events_ack_outcome_check"),
-        "{unknown}"
-    );
+    assert!(unknown.contains("outbox_ack_outcome_is_known"), "{unknown}");
 
     assert_eq!(
-        insert_with_ack_columns(&test, REMOVAL_EVENT_TYPE, true, Some("refused")).await,
+        insert_with_ack_columns(&test, REMOVAL_SUBJECT, true, Some("refused")).await,
         None,
         "a removal may carry a complete acknowledgement"
     );
     test.cleanup().await.expect("cleanup");
 }
 
-/// Inserts a published row of `event_type` for one aggregate, acknowledged or not.
+/// Inserts a published row on `subject` for one aggregate, acknowledged or not.
 async fn insert_aggregate_row(
     test: &TestDatabase,
     aggregate_type: &str,
     aggregate_id: Uuid,
-    event_type: &str,
+    subject: &str,
     acknowledged: bool,
 ) -> Uuid {
-    let event_id = Uuid::now_v7();
+    let message_id = Uuid::now_v7();
     sqlx::query(
-        "insert into instagram_archive.outbox_events \
-         (event_id, event_type, aggregate_type, aggregate_id, payload, occurred_at, \
-          published_at, acknowledged_at, ack_outcome, next_resend_at) \
-         values ($1, $2, $3, $4, '{}', now(), now(), \
-                 case when $5 then now() end, case when $5 then 'applied' end, \
-                 case when $2 = 'social.source.removed.v1' then now() end)",
+        "insert into instagram_archive.outbox \
+         (message_id, subject, aggregate_type, aggregate_id, payload, \
+          published_at, acknowledged_at, ack_outcome) \
+         values ($1, $2, $3, $4, '{}', now(), \
+                 case when $5 then now() end, case when $5 then 'applied' end)",
     )
-    .bind(event_id)
-    .bind(event_type)
+    .bind(message_id)
+    .bind(subject)
     .bind(aggregate_type)
     .bind(aggregate_id)
     .bind(acknowledged)
     .execute(test.database.pool())
     .await
     .expect("the aggregate row is inserted");
-    event_id
+    message_id
 }
 
 async fn surviving(test: &TestDatabase, aggregate_id: Uuid, ids: &[Uuid]) -> Vec<bool> {
     let mut found = Vec::new();
     for id in ids {
         let exists: bool = sqlx::query_scalar(
-            "select exists(select 1 from instagram_archive.outbox_events \
-             where event_id = $1 and aggregate_id = $2)",
+            "select exists(select 1 from instagram_archive.outbox \
+             where message_id = $1 and aggregate_id = $2)",
         )
         .bind(id)
         .bind(aggregate_id)
@@ -499,13 +439,10 @@ async fn surviving(test: &TestDatabase, aggregate_id: Uuid, ids: &[Uuid]) -> Vec
 }
 
 #[tokio::test]
-async fn a_later_privacy_deletion_keeps_the_unacknowledged_removal() {
+async fn a_capture_deletion_keeps_the_unacknowledged_removal() {
     let test = TestDatabase::create().await.expect("a disposable database");
     let pool = test.database.pool();
     let owner = Uuid::now_v7();
-    let store = DeletionStore::new(&test.database);
-
-    // The capture path: the owner's last capture of a source.
     let capture_id = Uuid::now_v7();
     sqlx::query(
         "insert into instagram_archive.captures \
@@ -524,14 +461,14 @@ async fn a_later_privacy_deletion_keeps_the_unacknowledged_removal() {
             &test,
             "capture",
             capture_id,
-            "social.source.captured.v1",
+            "evt.social.source.captured.v1",
             false,
         )
         .await,
-        insert_aggregate_row(&test, "capture", capture_id, REMOVAL_EVENT_TYPE, true).await,
-        insert_aggregate_row(&test, "capture", capture_id, REMOVAL_EVENT_TYPE, false).await,
+        insert_aggregate_row(&test, "capture", capture_id, REMOVAL_SUBJECT, true).await,
+        insert_aggregate_row(&test, "capture", capture_id, REMOVAL_SUBJECT, false).await,
     ];
-    store
+    DeletionStore::new(&test.database)
         .apply(DeletionRequest {
             operation_id: Uuid::now_v7(),
             user_ref: owner,
@@ -545,11 +482,11 @@ async fn a_later_privacy_deletion_keeps_the_unacknowledged_removal() {
         "the fact and the answered removal go; the unacknowledged removal stays"
     );
     let removals: i64 = sqlx::query_scalar(
-        "select count(*) from instagram_archive.outbox_events \
-         where aggregate_id = $1 and event_type = $2 and acknowledged_at is null",
+        "select count(*) from instagram_archive.outbox \
+         where aggregate_id = $1 and subject = $2 and acknowledged_at is null",
     )
     .bind(capture_id)
-    .bind(REMOVAL_EVENT_TYPE)
+    .bind(REMOVAL_SUBJECT)
     .fetch_one(pool)
     .await
     .expect("the removal count answers");
@@ -557,8 +494,14 @@ async fn a_later_privacy_deletion_keeps_the_unacknowledged_removal() {
         removals, 2,
         "the old unacknowledged removal and the new one"
     );
+    test.cleanup().await.expect("cleanup");
+}
 
-    // The media path: a connection's own media.
+#[tokio::test]
+async fn a_connection_deletion_keeps_the_unacknowledged_removal_of_its_media() {
+    let test = TestDatabase::create().await.expect("a disposable database");
+    let pool = test.database.pool();
+    let owner = Uuid::now_v7();
     let account_id = Uuid::now_v7();
     let media_id = Uuid::now_v7();
     sqlx::query(
@@ -585,11 +528,18 @@ async fn a_later_privacy_deletion_keeps_the_unacknowledged_removal() {
     .await
     .expect("the media is stored");
     let rows = [
-        insert_aggregate_row(&test, "media", media_id, "social.source.updated.v1", false).await,
-        insert_aggregate_row(&test, "media", media_id, REMOVAL_EVENT_TYPE, true).await,
-        insert_aggregate_row(&test, "media", media_id, REMOVAL_EVENT_TYPE, false).await,
+        insert_aggregate_row(
+            &test,
+            "media",
+            media_id,
+            "evt.social.source.updated.v1",
+            false,
+        )
+        .await,
+        insert_aggregate_row(&test, "media", media_id, REMOVAL_SUBJECT, true).await,
+        insert_aggregate_row(&test, "media", media_id, REMOVAL_SUBJECT, false).await,
     ];
-    store
+    DeletionStore::new(&test.database)
         .apply(DeletionRequest {
             operation_id: Uuid::now_v7(),
             user_ref: owner,

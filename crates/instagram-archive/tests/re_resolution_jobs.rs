@@ -132,8 +132,8 @@ async fn deletion_between_selection_and_claim_prevents_request_and_resurrection(
     let durable: (i64, i64) = sqlx::query_as(
         "select \
            (select count(*) from instagram_archive.media_revisions), \
-           (select count(*) from instagram_archive.outbox_events \
-            where event_type <> 'social.source.removed.v1')",
+           (select count(*) from instagram_archive.outbox \
+            where subject <> 'evt.social.source.removed.v1')",
     )
     .fetch_one(test.database.pool())
     .await

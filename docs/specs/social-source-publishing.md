@@ -66,10 +66,11 @@ The digest of a capture snapshot is the SHA-256 of the canonical JSON of this ob
 ## Delivery
 
 - The relay publishes through JetStream to `evt.<event_type>`, with the event id as `Nats-Msg-Id`. A row counts as published only after the JetStream acknowledgement.
-- Only the four event types above can be published. The schema refuses to store another one, and the transport returns an error for it. The transport also refuses an envelope whose id differs from the id of its row.
+- Only the four event types above can be published. The schema refuses to store another subject. The service takes the subject and the message id of a row from its envelope.
 - Delivery is at least once. A crash between delivery and marking sends the same bytes again, so consumers deduplicate by `event_id`.
-- A transient failure leaves the row unpublished with an attempt count and a backoff. The row is never deleted or dead-lettered. A row in backoff is not selected, so it cannot hold back the rows after it.
-- An envelope larger than the server's `max_payload` minus 1 KiB is undeliverable. The row gets `undeliverable_at` and `last_error` `payload_too_large`, is never selected again and raises `instagram_outbox_undeliverable_total{class}`. The pass continues with the next rows.
+- A transient failure leaves the row unpublished with an attempt count and a backoff of 2 to 300 seconds. The relay never gives up on the row. A row in backoff is not selected, so it cannot hold back the rows after it.
+- An envelope larger than the server's `max_payload` minus 1 KiB is undeliverable. The row gets `undeliverable_at` and a `last_error`, and is never selected again. The gauge `instagram_outbox_undeliverable` counts such rows. The relay continues with the next rows.
+- A published captured or updated fact stays in the outbox. A published operation report is deleted after 7 days. [service-runtime.md](service-runtime.md) gives the reason.
 - Without a bus there is no publisher and the rows stay unpublished. The configuration requires a bus.
 
 ## Completions from Knowledge
@@ -81,4 +82,4 @@ The library can handle `knowledge.analysis.completed.v1` through the inbox. Plan
 - The same envelope id never creates a second link.
 - A completion after a tombstone is recorded as skipped and creates no link.
 
-Tests: `crates/instagram-archive/tests/publishing.rs`, `crates/instagram-archive/tests/publishing/item9.rs`, `crates/instagram-archive/tests/snapshot_digest.rs`, `crates/instagram-archive/tests/outbox_backoff.rs`, `services/instagram-archive/tests/nats_transport.rs`.
+Tests: `crates/instagram-archive/tests/publishing.rs`, `crates/instagram-archive/tests/publishing/item9.rs`, `crates/instagram-archive/tests/snapshot_digest.rs`, `crates/instagram-archive/tests/messaging_tables.rs`, `crates/instagram-archive/tests/removal_ack.rs`, `services/instagram-archive/tests/nats_transport.rs`.

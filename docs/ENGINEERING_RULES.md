@@ -135,7 +135,7 @@ attacks and their controls are in [`THREAT_MODEL.md`](THREAT_MODEL.md).
 - Use the contract types of `ratatoskr-contracts`, the transactional outbox, inbox deduplication and
   correlation and causation IDs.
 - Send a linked article to Extractor. Do not fetch it here.
-- `connect_bus` in `services/instagram-archive/src/nats_transport.rs` is the one function that opens
+- `connect_bus` in `services/instagram-archive/src/bus.rs` is the one function that opens
   the broker connection, because the broker ACL allows only the inbox prefix that it sets.
   `deploy/nats/identity.conf` is a copy of the stanza that `ratatoskr-platform` owns, so change the
   two together.

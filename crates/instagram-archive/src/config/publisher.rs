@@ -1,15 +1,14 @@
-//! Outbox publisher loop and removal resend configuration (XR-021 CONTRACTS.md R5-11 rule 4).
+//! Outbox relay and removal resend configuration (XR-021 CONTRACTS.md R5-11 rule 4).
 
 use serde::Serialize;
 
 use super::{Config, Violation, parse_positive, validate_range};
 use crate::publishing::ResendPolicy;
 
-/// Outbox publisher loop configuration. The loop only runs when storage is
-/// configured; without a database there is nothing to publish.
+/// How the relay of the outbox works. The other settings are the defaults of the runtime crate.
 #[derive(Debug, Clone, Serialize)]
 pub struct PublisherConfig {
-    /// Milliseconds between publisher passes.
+    /// Milliseconds between two passes when nothing is due.
     pub poll_interval_ms: u64,
     /// Maximum facts claimed per pass.
     pub batch_size: u32,
@@ -49,7 +48,7 @@ impl Default for TombstoneConfig {
 }
 
 impl TombstoneConfig {
-    /// The timing as the publisher pass takes it.
+    /// The timing as [`crate::publishing::queue_due_removals`] takes it.
     #[must_use]
     pub const fn resend_policy(&self) -> ResendPolicy {
         ResendPolicy::new(

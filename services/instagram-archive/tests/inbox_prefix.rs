@@ -16,7 +16,7 @@ use std::time::Duration;
 use async_nats::jetstream;
 use futures_util::StreamExt as _;
 use ratatoskr_instagram_archive::BusConfig;
-use ratatoskr_instagram_archive_service::nats_transport::connect_bus;
+use ratatoskr_instagram_archive_service::bus::connect_bus;
 use stanza::StanzaBroker;
 
 const COMMANDS_STREAM: &str = "ratatoskr_commands";

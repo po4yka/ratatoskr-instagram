@@ -57,9 +57,9 @@ pub(super) async fn apply_target_rows(
         )
         .await?;
         sqlx::query(
-            "delete from instagram_archive.outbox_events \
+            "delete from instagram_archive.outbox \
              where aggregate_type = 'capture' and aggregate_id = $1 \
-               and not (event_type = 'social.source.removed.v1' and acknowledged_at is null)",
+               and not (subject = 'evt.social.source.removed.v1' and acknowledged_at is null)",
         )
         .bind(capture_id)
         .execute(&mut **transaction)
@@ -280,9 +280,9 @@ async fn apply_connection_rows(
         )
         .await?;
         sqlx::query(
-            "delete from instagram_archive.outbox_events \
+            "delete from instagram_archive.outbox \
              where aggregate_type = 'media' and aggregate_id = $1 \
-               and not (event_type = 'social.source.removed.v1' and acknowledged_at is null)",
+               and not (subject = 'evt.social.source.removed.v1' and acknowledged_at is null)",
         )
         .bind(media_id)
         .execute(&mut **transaction)

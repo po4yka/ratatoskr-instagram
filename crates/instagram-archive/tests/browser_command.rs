@@ -1,9 +1,10 @@
 //! Contract coverage for Platform's Instagram browser-capture command.
 
 use ratatoskr_instagram_archive::{
-    BrowserCaptureIngested, CommandCaptureError, decode_browser_capture_command,
+    BROWSER_CAPTURE_CONSUMER, BrowserCaptureHandler, decode_browser_capture_command,
     test_support::TestDatabase,
 };
+use ratatoskr_service_runtime::{Disposition, InboxProcessor, Incoming, Processor as _};
 use serde_json::json;
 
 const COMMAND_ID: &str = "01991000-0000-7000-8000-000000000001";
@@ -51,6 +52,40 @@ fn command_with_ids(
     .expect("the fixed synthetic command serializes")
 }
 
+/// Delivers one command as the consumer of the durable does, and returns the answer to the bus.
+#[expect(
+    clippy::expect_used,
+    reason = "the schema name of the service is valid"
+)]
+async fn deliver(test: &TestDatabase, command: &[u8]) -> Disposition {
+    InboxProcessor::new(
+        test.database.pool().clone(),
+        test.database.inbox().expect("the inbox"),
+        BROWSER_CAPTURE_CONSUMER,
+        BrowserCaptureHandler,
+    )
+    .process(&Incoming::new(
+        "cmd.instagram.capture.requested.v1",
+        command,
+    ))
+    .await
+}
+
+/// The outcomes that the inbox recorded.
+#[expect(
+    clippy::expect_used,
+    reason = "a database that cannot answer is the failure under test"
+)]
+async fn inbox_outcomes(test: &TestDatabase) -> Vec<String> {
+    sqlx::query_scalar(
+        "select outcome from instagram_archive.inbox \
+         where consumer = 'ratatoskr-instagram-browser-capture' order by consumed_at",
+    )
+    .fetch_all(test.database.pool())
+    .await
+    .expect("the inbox is readable")
+}
+
 #[test]
 fn instagram_command_retains_closed_browser_provenance() {
     let command = decode_browser_capture_command(
@@ -90,26 +125,14 @@ async fn failed_capture_rolls_back_its_inbox_claim_for_redelivery() {
         .execute(test.database.pool())
         .await
         .expect("the fault is injected");
-    let error = test
-        .database
-        .ingest_browser_capture_command("cmd.instagram.capture.requested.v1", &valid)
-        .await
-        .expect_err("a storage fault must refuse capture persistence");
-    assert!(
-        matches!(error, CommandCaptureError::Capture(_)),
-        "the source must fail during capture persistence: {error:?}"
+    assert_eq!(
+        deliver(&test, &valid).await,
+        Disposition::Retry,
+        "a storage fault is transient"
     );
 
-    let inbox_count: i64 = sqlx::query_scalar(
-        "select count(*) from instagram_archive.inbox_events \
-         where consumer_name = 'ratatoskr-instagram-browser-capture' and event_id = $1",
-    )
-    .bind(uuid::Uuid::parse_str(COMMAND_ID).expect("fixed command UUID"))
-    .fetch_one(test.database.pool())
-    .await
-    .expect("the inbox count query answers");
-    assert_eq!(
-        inbox_count, 0,
+    assert!(
+        inbox_outcomes(&test).await.is_empty(),
         "a failed capture must not consume redelivery"
     );
     assert!(
@@ -121,12 +144,12 @@ async fn failed_capture_rolls_back_its_inbox_claim_for_redelivery() {
         .execute(test.database.pool())
         .await
         .expect("the fault is cleared");
-    let outcome = test
-        .database
-        .ingest_browser_capture_command("cmd.instagram.capture.requested.v1", &valid)
-        .await
-        .expect("the same delivery can be retried after rollback");
-    assert!(matches!(outcome, BrowserCaptureIngested::Preserved(_)));
+    assert_eq!(
+        deliver(&test, &valid).await,
+        Disposition::Done,
+        "the same delivery can be retried after rollback"
+    );
+    assert_eq!(inbox_outcomes(&test).await, ["applied"]);
     test.cleanup()
         .await
         .expect("the disposable database is removed");
@@ -138,15 +161,12 @@ async fn an_unmappable_permalink_is_reported_inaccessible_instead_of_dropped() {
         .await
         .expect("a disposable Instagram archive database");
     let invalid = instagram_command("instagram", "https://www.instagram.com/example");
-    let outcome = test
-        .database
-        .ingest_browser_capture_command("cmd.instagram.capture.requested.v1", &invalid)
-        .await
-        .expect("an attributable command is answered, not failed");
-    assert!(
-        matches!(outcome, BrowserCaptureIngested::Rejected),
-        "the permalink cannot be mapped: {outcome:?}"
+    assert_eq!(
+        deliver(&test, &invalid).await,
+        Disposition::Reject("rejected_by_handler"),
+        "the permalink cannot be mapped"
     );
+    assert_eq!(inbox_outcomes(&test).await, ["rejected"]);
 
     let reports = report_rows(&test).await;
     assert_eq!(reports.len(), 1, "exactly one terminal report");
@@ -170,12 +190,7 @@ async fn an_unmappable_permalink_is_reported_inaccessible_instead_of_dropped() {
     assert_eq!(envelope["payload"]["error"]["retryable"], false);
     assert!(operation_rows(&test).await.is_empty(), "no capture exists");
 
-    let replay = test
-        .database
-        .ingest_browser_capture_command("cmd.instagram.capture.requested.v1", &invalid)
-        .await
-        .expect("the redelivery is recognized");
-    assert!(matches!(replay, BrowserCaptureIngested::Duplicate));
+    assert_eq!(deliver(&test, &invalid).await, Disposition::Done);
     assert_eq!(
         report_rows(&test).await.len(),
         1,
@@ -192,18 +207,8 @@ async fn duplicate_delivery_reuses_one_capture_and_one_inbox_claim() {
         .await
         .expect("a disposable Instagram archive database");
     let command = instagram_command("instagram", "https://www.instagram.com/p/Capture123/");
-    let first = test
-        .database
-        .ingest_browser_capture_command("cmd.instagram.capture.requested.v1", &command)
-        .await
-        .expect("the first delivery persists the capture");
-    assert!(matches!(first, BrowserCaptureIngested::Preserved(_)));
-    let replay = test
-        .database
-        .ingest_browser_capture_command("cmd.instagram.capture.requested.v1", &command)
-        .await
-        .expect("the redelivery is recognized by the inbox");
-    assert!(matches!(replay, BrowserCaptureIngested::Duplicate));
+    assert_eq!(deliver(&test, &command).await, Disposition::Done);
+    assert_eq!(deliver(&test, &command).await, Disposition::Done);
 
     let captures: i64 = sqlx::query_scalar("select count(*) from instagram_archive.captures")
         .fetch_one(test.database.pool())
@@ -238,8 +243,8 @@ async fn operation_rows(test: &TestDatabase) -> Vec<OperationRow> {
 )]
 async fn report_rows(test: &TestDatabase) -> Vec<serde_json::Value> {
     sqlx::query_scalar(
-        "select payload from instagram_archive.outbox_events \
-         where event_type = 'platform.operation.reported.v1' order by occurred_at, event_id",
+        "select payload from instagram_archive.outbox \
+         where subject = 'evt.platform.operation.reported.v1' order by position",
     )
     .fetch_all(test.database.pool())
     .await
@@ -252,16 +257,12 @@ async fn ingest_records_the_operation_and_queues_a_report() {
         .await
         .expect("a disposable Instagram archive database");
     let command = instagram_command("instagram", "https://www.instagram.com/p/Capture123/");
-    let outcome = test
-        .database
-        .ingest_browser_capture_command("cmd.instagram.capture.requested.v1", &command)
-        .await
-        .expect("the delivery is accepted");
-    let submission = match outcome {
-        BrowserCaptureIngested::Preserved(submission) => submission,
-        other => unreachable!("the first delivery must be preserved: {other:?}"),
-    };
-    let capture_id = submission.record().capture_id;
+    assert_eq!(deliver(&test, &command).await, Disposition::Done);
+    let capture_id: uuid::Uuid =
+        sqlx::query_scalar("select capture_id from instagram_archive.captures")
+            .fetch_one(test.database.pool())
+            .await
+            .expect("one capture is stored");
 
     let operations = operation_rows(&test).await;
     assert_eq!(
@@ -300,36 +301,17 @@ async fn ingest_records_the_operation_and_queues_a_report() {
     assert_eq!(envelope["payload"]["stage"], "capture_queued");
     assert_eq!(envelope["payload"]["operation_id"], OPERATION_ID);
 
-    let (aggregate_type, aggregate_id, correlation, causation): (
-        String,
-        uuid::Uuid,
-        Option<uuid::Uuid>,
-        Option<uuid::Uuid>,
-    ) = sqlx::query_as(
-        "select aggregate_type, aggregate_id, correlation_id, causation_id \
-         from instagram_archive.outbox_events \
-         where event_type = 'platform.operation.reported.v1'",
+    let (aggregate_type, aggregate_id): (String, uuid::Uuid) = sqlx::query_as(
+        "select aggregate_type, aggregate_id from instagram_archive.outbox \
+         where subject = 'evt.platform.operation.reported.v1'",
     )
     .fetch_one(test.database.pool())
     .await
     .expect("the outbox row is readable");
     assert_eq!(aggregate_type, "capture");
     assert_eq!(aggregate_id, capture_id);
-    assert_eq!(
-        correlation.map(|id| id.to_string()).as_deref(),
-        Some(OPERATION_ID)
-    );
-    assert_eq!(
-        causation.map(|id| id.to_string()).as_deref(),
-        Some(COMMAND_ID)
-    );
 
-    let replay = test
-        .database
-        .ingest_browser_capture_command("cmd.instagram.capture.requested.v1", &command)
-        .await
-        .expect("the redelivery is recognized");
-    assert!(matches!(replay, BrowserCaptureIngested::Duplicate));
+    assert_eq!(deliver(&test, &command).await, Disposition::Done);
     assert_eq!(
         operation_rows(&test).await.len(),
         1,
@@ -351,13 +333,10 @@ async fn a_second_operation_shares_the_capture_and_resets_an_unavailable_one() {
         .await
         .expect("a disposable Instagram archive database");
     let permalink = "https://www.instagram.com/p/Capture123/";
-    test.database
-        .ingest_browser_capture_command(
-            "cmd.instagram.capture.requested.v1",
-            &instagram_command("instagram", permalink),
-        )
-        .await
-        .expect("the first delivery is accepted");
+    assert_eq!(
+        deliver(&test, &instagram_command("instagram", permalink)).await,
+        Disposition::Done
+    );
     sqlx::query(
         "update instagram_archive.captures \
          set status = 'unavailable', resolution_attempts = 3, next_resolution_at = null",
@@ -366,18 +345,19 @@ async fn a_second_operation_shares_the_capture_and_resets_an_unavailable_one() {
     .await
     .expect("the capture is forced unavailable");
 
-    test.database
-        .ingest_browser_capture_command(
-            "cmd.instagram.capture.requested.v1",
+    assert_eq!(
+        deliver(
+            &test,
             &command_with_ids(
                 SECOND_COMMAND_ID,
                 SECOND_OPERATION_ID,
                 "instagram",
                 permalink,
-            ),
+            )
         )
-        .await
-        .expect("the second operation is accepted");
+        .await,
+        Disposition::Done
+    );
 
     let operations = operation_rows(&test).await;
     assert_eq!(operations.len(), 2, "one row per operation id");
@@ -402,6 +382,32 @@ async fn a_second_operation_shares_the_capture_and_resets_an_unavailable_one() {
         2,
         "each operation is queued"
     );
+    test.cleanup()
+        .await
+        .expect("the disposable database is removed");
+}
+
+#[tokio::test]
+async fn a_command_that_can_never_succeed_is_rejected_once_and_leaves_no_capture() {
+    let test = TestDatabase::create()
+        .await
+        .expect("a disposable Instagram archive database");
+    let foreign = instagram_command("threads", "https://www.instagram.com/p/Capture123/");
+    assert_eq!(
+        deliver(&test, &foreign).await,
+        Disposition::Reject("rejected_by_handler")
+    );
+    assert_eq!(
+        deliver(&test, b"not json").await,
+        Disposition::Reject("no_message_identity")
+    );
+    assert_eq!(inbox_outcomes(&test).await, ["rejected"]);
+    let captures: i64 = sqlx::query_scalar("select count(*) from instagram_archive.captures")
+        .fetch_one(test.database.pool())
+        .await
+        .expect("the capture count query answers");
+    assert_eq!(captures, 0);
+    assert_eq!(report_rows(&test).await.len(), 0);
     test.cleanup()
         .await
         .expect("the disposable database is removed");

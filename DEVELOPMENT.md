@@ -61,7 +61,7 @@ RATATOSKR__BUS__URL=nats://127.0.0.1:14225 cargo run -p ratatoskr-instagram-arch
 # product plane on 127.0.0.1:8095: GET /v1/instagram/*, POST /v1/captures, POST/GET /v1/data-exports
 ```
 
-`deploy/systemd/instagram.conf.example` is the operator example: the loopback listeners `127.0.0.1:9082` and `127.0.0.1:8095`, the database URL, the bus URL with `RATATOSKR__BUS__NKEY_SEED_PATH=/etc/ratatoskr/instagram.nkey`, and the public-resolution keys. `services/instagram-archive/tests/boot.rs::the_shipped_example_loads` loads it through the configuration loader, so it cannot rot. A Meta app access token with `instagram_oembed` access, stored in the file `ACCESS_TOKEN_PATH` names, is an external prerequisite that this repository cannot provision; without it the process refuses to start with a bus configured.
+`deploy/systemd/instagram.conf.example` is the operator example: the loopback listeners `127.0.0.1:9082` and `127.0.0.1:8095`, the database URL, the bus URL with `RATATOSKR__BUS__NKEY_SEED_PATH=/etc/ratatoskr/instagram.nkey`, and the public-resolution keys. `services/instagram-archive/tests/boot.rs::the_shipped_example_loads` loads it through the configuration loader, so it cannot rot. `deploy/systemd/ratatoskr-instagram.service` is the unit, and `services/instagram-archive/tests/unit_file.rs` compares it with the example. A Meta app access token with `instagram_oembed` access, stored in the file `ACCESS_TOKEN_PATH` names, is an external prerequisite that this repository cannot provision; without it the process refuses to start with a bus configured.
 
 A removal fact (`social.source.removed.v1`) is published again until Knowledge acknowledges it (XR-021 CONTRACTS.md R5-11). `RATATOSKR__TOMBSTONE__RESEND_AFTER_SECONDS` (default 600, 30 to 86400) and `RATATOSKR__TOMBSTONE__RESEND_CAP_SECONDS` (default 21600, at most 604800) set the timing; the process verifies the Edge-provisioned durable `ratatoskr_instagram_deletion_acks` on `ratatoskr_events` before it reports ready, so a local run against the bare `-js` fixture needs that durable created first (filter `evt.knowledge.deletion.acknowledged.v1`, explicit acknowledgement, 30 second ack wait). `services/instagram-archive/tests/deletion_acks.rs` runs the round trip against a private broker that enforces the shipped stanza, with the events stream's duplicate window shortened to 200 ms so a test can see the second copy of a message id.
 
@@ -137,17 +137,17 @@ durable Instagram browser-capture consumer. In production also set
 subscribe to `cmd.instagram.capture.requested.v1` and acknowledge the preprovisioned durable
 consumer `ratatoskr_instagram_browser_capture`; Platform owns creation of the `ratatoskr_commands`
 stream and that consumer. The Instagram identity must not receive broad `$JS.API.>` permission.
-Inability to authenticate, connect, or obtain the fixed consumer aborts startup.
+While the service cannot authenticate, connect, or obtain the fixed consumer, it serves its product API,
+is not ready and tries again.
 
 A configured bus also requires the public-resolution surface: set
 `RATATOSKR__PUBLIC_RESOLUTION__ACCESS_TOKEN_PATH` to the absolute path of the file holding the Meta
 app access token (exit 78 otherwise; `check-config` reads the file too). The same identity must be
 allowed to publish `evt.platform.operation.reported.v1` and
 `evt.social.source.{captured,updated,removed}.v1`; a denied publish is silent for the client, so a
-stuck outbox means: check the NATS server log for a `Publish Violation`, and `/health/ready` says so with a failing `bus_publish` check once the oldest unpublished row has failed three times or is older than 300 seconds (the relay keeps retrying and the process does not exit; the check passes again after the row is delivered). An envelope larger than the broker's `max_payload` minus 1 KiB can never be delivered: its row gets `undeliverable_at` and the error class `payload_too_large`, `instagram_outbox_undeliverable_total{class}` counts it, and it never affects readiness. Without a bus nothing
-publishes and outbox rows stay unpublished (they are never marked delivered). If the command
-consumer, the outbox relay or the capture resolver stops, readiness fails and the process exits
-non-zero. `tests/browser_capture_e2e.rs` runs one permalink through the real consumer, the
+stuck outbox means: check the NATS server log for a `Publish Violation`, and `/health/ready` says so with a failing `outbox` check once the oldest unpublished row has failed three times, or has failed and is older than 300 seconds (the relay keeps retrying and the process does not exit; the check passes again after the row is delivered). An envelope larger than the broker's `max_payload` minus 1 KiB can never be delivered: its row gets `undeliverable_at`, the gauge `instagram_outbox_undeliverable` counts it, and it never affects readiness. Without a bus nothing
+publishes and outbox rows stay unpublished (they are never marked delivered). If a consumer,
+the outbox relay or the capture resolver stops, readiness fails and the task starts again. `tests/browser_capture_e2e.rs` runs one permalink through the real consumer, the
 resolver (over a fake surface) and the JetStream relay against the isolated NATS fixture.
 
 ## Workflow

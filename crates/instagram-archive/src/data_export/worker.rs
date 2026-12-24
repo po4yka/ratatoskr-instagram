@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use sqlx::PgPool;
-use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::telemetry::{
@@ -102,17 +102,13 @@ impl DataExportWorker {
     ///
     /// Cancelling this future is safe: filesystem/decompression I/O occurs
     /// outside transactions and every durable update has a state precondition.
-    pub async fn run(&self, mut shutdown: watch::Receiver<bool>) {
+    pub async fn run(&self, shutdown: &CancellationToken) {
         let mut ticker = tokio::time::interval(self.poll_interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
                 biased;
-                changed = shutdown.changed() => {
-                    if changed.is_err() || *shutdown.borrow() {
-                        return;
-                    }
-                }
+                () = shutdown.cancelled() => return,
                 _ = ticker.tick() => {
                     if let Err(error) = Box::pin(self.run_once()).await {
                         tracing::error!(

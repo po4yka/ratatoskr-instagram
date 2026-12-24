@@ -41,10 +41,10 @@ fn http_get(port: u16, path: &str) -> Option<(u16, String)> {
 }
 
 #[expect(clippy::expect_used, reason = "boot-test helper; see free_port")]
-fn spawn_service(database_url: &str, admin_port: u16) -> Child {
+fn spawn_service(database_url: &str, bus_url: &str, admin_port: u16, api_port: u16) -> Child {
     Command::new(BIN)
         .env("RATATOSKR__STORAGE__DATABASE_URL", database_url)
-        .env("RATATOSKR__BUS__URL", test_nats_url())
+        .env("RATATOSKR__BUS__URL", bus_url)
         .env(
             "RATATOSKR__PUBLIC_RESOLUTION__ACCESS_TOKEN_PATH",
             token_file(),
@@ -55,7 +55,7 @@ fn spawn_service(database_url: &str, admin_port: u16) -> Child {
         )
         .env(
             "RATATOSKR__API__LISTEN_ADDRESS",
-            format!("127.0.0.1:{}", free_port()),
+            format!("127.0.0.1:{api_port}"),
         )
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -71,7 +71,7 @@ async fn boots_serves_and_stops_cleanly_on_sigterm() {
     let url = test_url(test.name());
     let port = free_port();
 
-    let mut child = spawn_service(&url, port);
+    let mut child = spawn_service(&url, &test_nats_url(), port, free_port());
 
     // Readiness arrives only after connect + schema apply + bind.
     let deadline = Instant::now() + READY_TIMEOUT;
@@ -118,6 +118,42 @@ async fn boots_serves_and_stops_cleanly_on_sigterm() {
         "SIGTERM must produce a clean exit within the shutdown bound"
     );
 
+    test.cleanup().await.expect("cleanup drops");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn serves_the_product_api_while_the_bus_is_down_and_is_not_ready() {
+    let test = TestDatabase::create().await.expect("a prepared database");
+    let (admin, api) = (free_port(), free_port());
+    let dead_bus = format!("nats://127.0.0.1:{}", free_port());
+    let mut child = spawn_service(&test_url(test.name()), &dead_bus, admin, api);
+
+    let deadline = Instant::now() + READY_TIMEOUT;
+    let (status, body) = loop {
+        // The capture resolver needs no bus, so its check passes once the tasks run.
+        if let Some((status, body)) = http_get(admin, "/health/ready")
+            && body.contains(r#"{"name":"capture_resolver","state":"pass"}"#)
+            && body.contains(r#"{"name":"bus","state":"fail","reason":"disconnected"}"#)
+        {
+            break (status, body);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the process never served without its bus: {:?}",
+            http_get(admin, "/health/ready")
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    assert_eq!(status, 503, "{body}");
+    assert!(
+        http_get(api, "/v1/instagram/captures").is_some_and(|(status, _)| status < 500),
+        "the product API answers while the bus is down"
+    );
+
+    send_sigterm(&child);
+    let exited = wait_with_timeout(&mut child, SHUTDOWN_TIMEOUT).expect("no spawn error");
+    assert_eq!(exited, Some(0), "SIGTERM ends the wait for the bus cleanly");
     test.cleanup().await.expect("cleanup drops");
 }
 

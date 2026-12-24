@@ -206,7 +206,7 @@ async fn assert_archive_refused(archive: Vec<u8>, expected: ArchiveFailureClass)
     assert_eq!(transitions, ["received", "failed"]);
     let projections: i64 = sqlx::query_scalar(
         "select (select count(*) from instagram_archive.export_records where run_id = $1)
-              + (select count(*) from instagram_archive.outbox_events where aggregate_id = $1)",
+              + (select count(*) from instagram_archive.outbox where aggregate_id = $1)",
     )
     .bind(run_id)
     .fetch_one(test.database.pool())

@@ -807,84 +807,108 @@ create index availability_observations_capture_idx
        (capture_id, observed_at desc, observation_id desc);
 
 -- ---------------------------------------------------------------------------------------------
--- outbox_events
+-- outbox and inbox
 -- ---------------------------------------------------------------------------------------------
+--
+-- The two tables of `ratatoskr-service-runtime` (crates/service-runtime/sql/messaging.sql in
+-- ratatoskr-contracts), copied, with the additions of this service. The crate reads and writes them;
+-- crates/instagram-archive/tests/messaging_tables.rs compares them with its definition.
 
-create table instagram_archive.outbox_events (
-    event_id        uuid        primary key,
-    event_type      text        not null,
-    aggregate_type  text        not null,
-    aggregate_id    uuid        not null,
-    payload         jsonb       not null,
-    correlation_id  uuid,
-    causation_id    uuid,
-    occurred_at     timestamptz not null,
-    published_at    timestamptz,
-    attempt_count   integer     not null default 0,
-    next_attempt_at timestamptz,
-    last_error      text,
+create table instagram_archive.outbox (
+    message_id       uuid        primary key,
+    position         bigint      generated always as identity,
+    subject          text        not null,
+    payload          jsonb       not null,
+    enqueued_at      timestamptz not null default clock_timestamp(),
+    attempt_count    integer     not null default 0,
+    next_attempt_at  timestamptz not null default clock_timestamp(),
+    claimed_by       uuid,
+    claimed_until    timestamptz,
+    published_at     timestamptz,
+    stream_sequence  bigint,
+    last_error       text,
     undeliverable_at timestamptz,
-    acknowledged_at timestamptz,
-    ack_outcome     text,
-    resend_count    integer     not null default 0,
-    next_resend_at  timestamptz,
-    constraint outbox_events_aggregate_type_check
+
+    -- Added by this service.
+    aggregate_type   text,
+    aggregate_id     uuid,
+    acknowledged_at  timestamptz,
+    ack_outcome      text,
+    resend_count     integer     not null default 0,
+
+    constraint outbox_subject_is_a_message_subject
+        check (subject ~ '^(cmd|evt)(\.[a-z][a-z0-9_-]*){2,}\.v[1-9][0-9]*$'),
+    constraint outbox_payload_is_an_object
+        check (jsonb_typeof(payload) = 'object'),
+    constraint outbox_attempt_count_is_not_negative
+        check (attempt_count >= 0),
+    constraint outbox_claim_is_whole
+        check ((claimed_by is null) = (claimed_until is null)),
+    constraint outbox_last_error_is_a_class
+        check (last_error ~ '^[a-z][a-z0-9_]{0,63}$'),
+    constraint outbox_has_one_final_state
+        check (published_at is null or undeliverable_at is null),
+
+    -- Added by this service.
+    constraint outbox_subject_is_published_here
+        check (subject in
+            ('evt.platform.operation.reported.v1', 'evt.social.source.captured.v1',
+             'evt.social.source.updated.v1', 'evt.social.source.removed.v1')),
+    constraint outbox_aggregate_type_is_known
         check (aggregate_type in ('capture', 'media', 'account', 'import', 'operation')),
-    constraint outbox_events_event_type_check
-        check (event_type in
-            ('platform.operation.reported.v1', 'social.source.captured.v1',
-             'social.source.updated.v1', 'social.source.removed.v1')),
-    constraint outbox_events_ack_outcome_check
+    constraint outbox_ack_outcome_is_known
         check (ack_outcome in ('applied', 'refused')),
-    constraint outbox_events_ack_pair_check
+    constraint outbox_ack_is_whole
         check ((acknowledged_at is null) = (ack_outcome is null)),
-    constraint outbox_events_resend_count_check check (resend_count >= 0),
-    constraint outbox_events_resend_removal_only_check
-        check (event_type = 'social.source.removed.v1'
-               or (acknowledged_at is null and resend_count = 0 and next_resend_at is null))
+    constraint outbox_resend_count_is_not_negative
+        check (resend_count >= 0),
+    constraint outbox_only_a_removal_is_acknowledged
+        check (subject = 'evt.social.source.removed.v1'
+               or (acknowledged_at is null and resend_count = 0))
 );
 
-comment on table instagram_archive.outbox_events is
-    'Transactional outbox. Rows become at-least-once publications; replay converges.';
+comment on table instagram_archive.outbox is
+    'Transactional outbox. The relay publishes each row at least once and deletes none. A published source fact stays: its row says that the source was published and with which content. The service itself deletes what nothing needs any more.';
 
-comment on column instagram_archive.outbox_events.undeliverable_at is
-    'Set when no retry can deliver the row (last_error holds the closed class, for example payload_too_large). The relay never selects such a row again and it does not count as unpublished work.';
+comment on column instagram_archive.outbox.undeliverable_at is
+    'Set when no retry can deliver the row (last_error holds the closed class, for example payload_too_large). The relay never takes such a row again and it does not count as unpublished work.';
 
-comment on column instagram_archive.outbox_events.next_resend_at is
-    'Removal acknowledgement (XR-021 CONTRACTS.md R5-11). Only social.source.removed.v1 rows use acknowledged_at, ack_outcome, resend_count and next_resend_at. The events stream drops its oldest messages, so a removal that Knowledge has not acknowledged is published again, unchanged, until acknowledged_at is set: next_resend_at is when the next copy is due (armed when the row is marked published), resend_count doubles the delay up to the configured cap, and ack_outcome records what Knowledge did (refused stops the resend too, and an operator must look).';
+comment on column instagram_archive.outbox.resend_count is
+    'Removal acknowledgement (XR-021 CONTRACTS.md R5-11). Only social.source.removed.v1 rows use acknowledged_at, ack_outcome and resend_count. The events stream drops its oldest messages, so a removal that Knowledge has not acknowledged is queued again: the service clears published_at and the relay publishes the same bytes. Each repeat adds one here and doubles the next wait up to the configured cap. ack_outcome records what Knowledge did (refused stops the repeats too, and an operator must look).';
 
-create index outbox_events_unpublished_idx
-    on instagram_archive.outbox_events (next_attempt_at)
+create index outbox_unpublished_idx on instagram_archive.outbox (position)
     where published_at is null and undeliverable_at is null;
 
--- The resend pass and the tombstone gauges read only the removals Knowledge has not acknowledged.
-create index outbox_events_unacknowledged_removal_idx
-    on instagram_archive.outbox_events (next_resend_at)
-    where event_type = 'social.source.removed.v1' and acknowledged_at is null;
+-- The operator gauges count the pending and the undeliverable rows of a table that keeps its facts.
+create index outbox_unfinished_idx on instagram_archive.outbox (enqueued_at)
+    where published_at is null;
 
-create unique index outbox_events_own_media_content_key
-    on instagram_archive.outbox_events
-       (aggregate_type, aggregate_id, event_type,
+-- The repeats and the tombstone gauges read only the removals Knowledge has not acknowledged.
+create index outbox_unacknowledged_removal_idx on instagram_archive.outbox (published_at)
+    where subject = 'evt.social.source.removed.v1' and acknowledged_at is null;
+
+create unique index outbox_own_media_content_key
+    on instagram_archive.outbox
+       (aggregate_type, aggregate_id, subject,
         (payload #>> '{payload,source,content_digest,hex}'))
     where aggregate_type = 'media'
-      and event_type in ('social.source.captured.v1', 'social.source.updated.v1');
+      and subject in ('evt.social.source.captured.v1', 'evt.social.source.updated.v1');
 
--- ---------------------------------------------------------------------------------------------
--- inbox_events
--- ---------------------------------------------------------------------------------------------
+create table instagram_archive.inbox (
+    consumer    text        not null,
+    message_id  uuid        not null,
+    subject     text        not null,
+    outcome     text        not null,
+    consumed_at timestamptz not null default clock_timestamp(),
 
-create table instagram_archive.inbox_events (
-    consumer_name  text        not null,
-    event_id       uuid        not null,
-    consumed_at    timestamptz not null,
-    handler_outcome text       not null,
-    constraint inbox_events_consumer_name_event_id_pkey primary key (consumer_name, event_id),
-    constraint inbox_events_handler_outcome_check
-        check (handler_outcome in ('processed', 'rejected', 'skipped'))
+    constraint inbox_message_is_consumed_once
+        primary key (consumer, message_id),
+    constraint inbox_outcome_is_known
+        check (outcome in ('applied', 'skipped', 'rejected'))
 );
 
-comment on table instagram_archive.inbox_events is
-    'Consumer inbox deduplication under at-least-once delivery.';
+comment on table instagram_archive.inbox is
+    'Consumer inbox: each consumer applies a message once under at-least-once delivery.';
 
 -- ---------------------------------------------------------------------------------------------
 -- item-9 lifecycle operations

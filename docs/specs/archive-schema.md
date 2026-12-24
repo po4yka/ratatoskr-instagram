@@ -15,7 +15,7 @@ The PostgreSQL schema `instagram_archive`, which only `ratatoskr-instagram` owns
 | Captures | `captures`, `capture_operations`, `capture_analysis_links`, `capture_notes` |
 | Reading | `library_posts` |
 | Data Export | `export_snapshots`, `import_runs`, `import_run_transitions`, `export_records`, `export_completeness_reports`, `export_reprocessing_runs`, `export_reprocessing_items` |
-| Events | `outbox_events`, `inbox_events` |
+| Events | `outbox`, `inbox` |
 | Lifecycle | `deletion_operations`, `deletion_effects`, `local_source_removals`, `blob_deletion_tasks`, `reresolution_runs`, `reresolution_items` |
 
 ## Applying it
@@ -36,16 +36,19 @@ The PostgreSQL schema `instagram_archive`, which only `ratatoskr-instagram` owns
 - A row of `library_posts` names exactly one origin: a capture or an import run.
 - No foreign key crosses the schema boundary, in either direction. An identifier that another service owns is a plain column.
 
-## Acknowledgement columns of the outbox
+## Outbox and inbox
 
-`outbox_events` has four columns that only `social.source.removed.v1` rows can use. A named constraint refuses them on any other event type.
+`outbox` and `inbox` are the tables that `ratatoskr-service-runtime` defines, column for column. The service adds to `outbox`:
+
+- `aggregate_type` (`capture`, `media`, `account`, `import` or `operation`) and `aggregate_id`, which name the local record that a row is about;
+- the closed list of the four subjects that this service publishes;
+- the acknowledgement columns below. Only rows with the subject `evt.social.source.removed.v1` can use them, and a named constraint refuses them on any other row.
 
 | Column | Rule |
 |---|---|
 | `acknowledged_at` | Set when Knowledge acknowledged the removal |
 | `ack_outcome` | `applied` or `refused`, present exactly when `acknowledged_at` is |
 | `resend_count` | Not negative, default 0 |
-| `next_resend_at` | When the removal is due for a resend |
 
 [removal-acknowledgement.md](removal-acknowledgement.md) describes how they are used.
 
@@ -55,4 +58,4 @@ The PostgreSQL schema `instagram_archive`, which only `ratatoskr-instagram` owns
 - `INSTAGRAM_ARCHIVE_TEST_DATABASE_URL` names the server. The default is the local compose endpoint from `DEVELOPMENT.md`.
 - A missing database server fails the test. It is never a skip.
 
-Tests: `crates/instagram-archive/tests/schema.rs`.
+Tests: `crates/instagram-archive/tests/schema.rs`, `crates/instagram-archive/tests/messaging_tables.rs`, `crates/instagram-archive/tests/removal_ack.rs`.

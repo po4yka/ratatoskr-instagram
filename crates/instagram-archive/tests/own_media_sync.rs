@@ -744,8 +744,8 @@ async fn metadata_only_completion_publishes_official_fact_with_raw_blob_and_warn
         .expect("metadata-only run completes");
 
     let payload: serde_json::Value = sqlx::query_scalar(
-        "select payload from instagram_archive.outbox_events
-         where aggregate_type = 'media' and event_type = 'social.source.captured.v1'",
+        "select payload from instagram_archive.outbox
+         where aggregate_type = 'media' and subject = 'evt.social.source.captured.v1'",
     )
     .fetch_one(test.database.pool())
     .await
@@ -795,8 +795,8 @@ async fn unchanged_generation_emits_no_duplicate_and_changed_metadata_emits_one_
     }
 
     let counts: Vec<(String, i64)> = sqlx::query_as(
-        "select event_type, count(*) from instagram_archive.outbox_events
-         where aggregate_type = 'media' group by event_type order by event_type",
+        "select payload ->> 'event_type', count(*) from instagram_archive.outbox
+         where aggregate_type = 'media' group by 1 order by 1",
     )
     .fetch_all(test.database.pool())
     .await
@@ -810,8 +810,8 @@ async fn unchanged_generation_emits_no_duplicate_and_changed_metadata_emits_one_
     );
     let source_ids: Vec<String> = sqlx::query_scalar(
         "select payload #>> '{payload,source,social_source_id}'
-         from instagram_archive.outbox_events where aggregate_type = 'media'
-         order by occurred_at",
+         from instagram_archive.outbox where aggregate_type = 'media'
+         order by position",
     )
     .fetch_all(test.database.pool())
     .await

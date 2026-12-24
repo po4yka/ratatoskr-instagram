@@ -72,10 +72,10 @@ pub enum OwnedDataClass {
     RawRecords,
     /// `instagram_archive.availability_observations`.
     AvailabilityObservations,
-    /// `instagram_archive.outbox_events`.
-    OutboxEvents,
-    /// `instagram_archive.inbox_events`.
-    InboxEvents,
+    /// `instagram_archive.outbox`.
+    Outbox,
+    /// `instagram_archive.inbox`.
+    Inbox,
     /// `instagram_archive.deletion_operations`.
     DeletionOperations,
     /// `instagram_archive.deletion_effects`.
@@ -134,8 +134,8 @@ impl OwnedDataClass {
             Self::ExportCompletenessReports => "table:export_completeness_reports",
             Self::RawRecords => "table:raw_records",
             Self::AvailabilityObservations => "table:availability_observations",
-            Self::OutboxEvents => "table:outbox_events",
-            Self::InboxEvents => "table:inbox_events",
+            Self::Outbox => "table:outbox",
+            Self::Inbox => "table:inbox",
             Self::DeletionOperations => "table:deletion_operations",
             Self::DeletionEffects => "table:deletion_effects",
             Self::LocalSourceRemovals => "table:local_source_removals",

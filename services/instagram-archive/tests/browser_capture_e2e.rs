@@ -1,6 +1,6 @@
 //! One Instagram permalink from a Platform command to the events a consumer sees: the real
-//! command consumer, the capture resolver over a fake public surface, the outbox pass and the
-//! `JetStream` transport (XR-021 CONTRACTS.md S10 CD1, CD2, CD7, S02).
+//! command consumer, the capture resolver over a fake public surface, and the relay of
+//! the outbox (XR-021 CONTRACTS.md S10 CD1, CD2, CD7, S02).
 
 #![allow(
     clippy::expect_used,
@@ -14,13 +14,13 @@ use async_nats::jetstream;
 use futures_util::StreamExt as _;
 use ratatoskr_instagram_archive::capture_resolution::{CaptureResolver, ResolutionPolicy};
 use ratatoskr_instagram_archive::permalink::CanonicalPermalink;
-use ratatoskr_instagram_archive::publishing::{ResendPolicy, run_once};
 use ratatoskr_instagram_archive::test_support::TestDatabase;
-use ratatoskr_instagram_archive::{PublicSurface, SurfaceOutcome};
-use ratatoskr_instagram_archive_service::command_consumer::consume_one;
-use ratatoskr_instagram_archive_service::nats_transport::NatsEventTransport;
+use ratatoskr_instagram_archive::{PublicSurface, PublisherConfig, SurfaceOutcome};
+use ratatoskr_instagram_archive_service::bus::{command_processor, relay};
+use ratatoskr_service_runtime::{Disposition, Incoming, Processor as _};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 const REEL_FIXTURE: &str =
@@ -128,7 +128,10 @@ async fn consume_published_command(
         .expect("the durable delivers promptly")
         .expect("the durable has the command")
         .expect("the delivery is valid");
-    consume_one(database, &message).await;
+    let incoming = Incoming::new(message.subject.to_string(), message.payload.to_vec());
+    let processor = command_processor(database).expect("the processor");
+    assert_eq!(processor.process(&incoming).await, Disposition::Done);
+    message.ack().await.expect("the command is acknowledged");
 }
 
 #[tokio::test]
@@ -176,16 +179,16 @@ async fn a_platform_command_ends_in_queued_captured_and_succeeded_events() {
         (1, 1),
         "{resolved:?}"
     );
-    let transport = NatsEventTransport::new(context.clone());
-    let pass = run_once(
-        test.database.pool(),
-        &transport,
-        16,
-        ResendPolicy::default(),
+    let pass = relay(
+        &test.database,
+        context.client(),
+        &PublisherConfig::default(),
     )
+    .expect("the relay")
+    .pass(&CancellationToken::new())
     .await
     .expect("the outbox pass runs");
-    assert_eq!((pass.delivered, pass.failed, pass.remaining), (3, 0, 0));
+    assert_eq!((pass.published, pass.failed, pass.undeliverable), (3, 0, 0));
 
     let seen = tenant_events(&events, &format!("user:{user}")).await;
     assert_event_sequence(&seen, operation);
