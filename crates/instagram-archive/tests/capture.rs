@@ -74,6 +74,7 @@ async fn every_supported_client_source_maps_to_its_contract_acquisition_method()
         (ClientSource::IosShareExtension, "share_extension"),
         (ClientSource::AndroidShareTarget, "share_extension"),
         (ClientSource::BrowserExtension, "browser_extension"),
+        (ClientSource::SentLink, "sent_link"),
     ] {
         let test = TestDatabase::create().await.expect("a fresh test database");
         let submission = submit(&test.database, Uuid::now_v7(), POST_URL, source)

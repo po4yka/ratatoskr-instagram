@@ -10,7 +10,7 @@ The monolith resolved public embeds and took manual captures without a capabilit
 
 | Mode | Status | Wire acquisition methods | Authority ceiling |
 |---|---|---|---|
-| `ExplicitCapture` | Supported | `share_extension`, `browser_extension` | `explicit_user_capture` |
+| `ExplicitCapture` | Supported | `share_extension`, `browser_extension`, `sent_link` | `explicit_user_capture` |
 | `PublicResolution` | Supported | `public_resolution` | `explicit_user_capture` |
 | `OwnAccountSync` | Supported | `official_api` | `authoritative_platform_state` |
 | `DataExport` | Supported | `data_export` | `export_observation` |

@@ -374,6 +374,7 @@ async fn deletion_observation_republishes_content_untouched() {
         "the deletion observation is republished verbatim"
     );
     assert_eq!(payload.source.text, None);
+    assert_eq!(payload.operation_id, None);
     test.cleanup().await.expect("cleanup");
 }
 

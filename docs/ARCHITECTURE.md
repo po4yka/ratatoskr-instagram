@@ -9,7 +9,7 @@
 The service has two distinct lanes:
 
 1. **Official account lane** — user-authorized access to capabilities available to the connected account type. The product does not offer it: the code exists and is disabled by default.
-2. **Explicit capture lane** — user-initiated saves from mobile Share Extensions, browser extension, or imports. Telegram capture needs an acquisition method in the shared contract first.
+2. **Explicit capture lane** — user-initiated saves from mobile Share Extensions, browser extension, a link sent through Platform, or imports.
 
 The service also supports safe, versioned imports of official user Data Export archives.
 
@@ -107,6 +107,7 @@ acquisition:
   OfficialApi
   ShareExtension
   BrowserExtension
+  SentLink
   PublicResolution
   DataExport
   LegacyImport

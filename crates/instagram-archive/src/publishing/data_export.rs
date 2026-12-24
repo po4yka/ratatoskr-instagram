@@ -92,6 +92,7 @@ pub(crate) async fn append_fact(
         envelope_value_at(
             &SocialSourceCaptured {
                 source: snapshot,
+                operation_id: None,
                 extensions: Extensions::default(),
             },
             &source_uuid,
@@ -102,6 +103,7 @@ pub(crate) async fn append_fact(
         envelope_value_at(
             &SocialSourceUpdated {
                 source: snapshot,
+                operation_id: None,
                 extensions: Extensions::default(),
             },
             &source_uuid,

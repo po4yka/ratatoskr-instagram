@@ -20,6 +20,7 @@ Which source facts the service publishes, what they contain, and how the outbox 
 
 ## Identity
 
+- `event_id` is a UUIDv7 that is made when the fact is recorded. It never comes from `captured_at` or from the command, and a new capture never uses an old id again. Knowledge orders a removal against a capture by the time inside it.
 - `social_source_id` is a lowercase UUID that stays the same for every fact about one source of one owner.
 - For a capture it comes from the owner and the canonical permalink. For own media and Data Export it comes from the owner and the provider media identity, whatever the permalink, the caption, the username, the checkpoint or the generation.
 - Two owners of the same post have different ids. Their `external_post_id` is the same.
@@ -31,10 +32,11 @@ Which source facts the service publishes, what they contain, and how the outbox 
 
 | Lane | Acquisition | Authority |
 |---|---|---|
-| Capture | `share_extension` or `browser_extension` | `explicit_user_capture` |
+| Capture | `share_extension`, `browser_extension` or `sent_link` | `explicit_user_capture` |
 | Own media | `official_api` | `authoritative_platform_state` |
 | Data Export | `data_export` | `export_observation` |
 
+- No fact carries an `operation_id`. That member asks Knowledge to end the operation of the user, and a capture without a text gives it nothing to analyse, so this service ends the operation itself.
 - No field claims membership of the native Saved list or a complete account history.
 - The author is never set today. The publication time is set only when the provider gave one, which is own media. It is never inferred from the capture time.
 - Media bytes are not archived, so the media list is empty. The snapshot is `partial` with a warning that names the gap, `social.source.media_not_archived`, or `social.source.export_observation_partial` for Data Export. A provider URL never becomes a `BlobRef`, and no bytes are embedded.

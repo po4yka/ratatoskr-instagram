@@ -12,11 +12,12 @@ use ratatoskr_instagram_archive::capability::{
     SavedAuthority, SupportStatus, UpstreamStatus, retention_after_observation,
 };
 
-/// The `AcquisitionMethod` vocabulary of `ratatoskr-social-contracts@361fe94`.
-const CONTRACT_ACQUISITION_METHODS: [&str; 6] = [
+/// The `AcquisitionMethod` vocabulary of the pinned `ratatoskr-social-contracts`.
+const CONTRACT_ACQUISITION_METHODS: [&str; 7] = [
     "official_api",
     "share_extension",
     "browser_extension",
+    "sent_link",
     "public_resolution",
     "data_export",
     "legacy_import",
@@ -49,7 +50,7 @@ fn documented_matrix() -> [Expected; 5] {
     [
         Expected {
             mode: ExplicitCapture,
-            wire_methods: &["share_extension", "browser_extension"],
+            wire_methods: &["share_extension", "browser_extension", "sent_link"],
             ceiling: Explicit,
         },
         Expected {
@@ -137,7 +138,7 @@ fn implemented_explicit_capture_lane_reports_support_with_unchanged_terms() {
     );
     assert_eq!(
         capability.wire_methods(),
-        &["share_extension", "browser_extension"],
+        &["share_extension", "browser_extension", "sent_link"],
         "support changes no documented wire vocabulary"
     );
     assert_eq!(

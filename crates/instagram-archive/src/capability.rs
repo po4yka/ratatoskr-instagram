@@ -117,7 +117,9 @@ impl ModeCapability {
     #[must_use]
     pub fn wire_methods(&self) -> &'static [&'static str] {
         match self.mode {
-            AcquisitionMode::ExplicitCapture => &["share_extension", "browser_extension"],
+            AcquisitionMode::ExplicitCapture => {
+                &["share_extension", "browser_extension", "sent_link"]
+            }
             AcquisitionMode::PublicResolution => &["public_resolution"],
             AcquisitionMode::OwnAccountSync => &["official_api"],
             AcquisitionMode::DataExport => &["data_export"],

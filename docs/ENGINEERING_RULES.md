@@ -42,8 +42,9 @@ Current behaviour:
 - Return a truthful partial or unavailable result when resolution fails. Keep the capture record
   when the provider content becomes unavailable later, subject to the retention policy.
 - Keep the provider's publication time apart from `captured_at`, which is the local capture time.
-- Telegram is a declared client source, but intake refuses it (`UnsupportedClientSource`) until the
-  shared contract has an acquisition method for it. Do not store it under another method.
+- A link that the user sent to Platform, also through the bot, arrives as `sent_link`, and the channel
+  is not known. The client source `telegram` has no acquisition method of its own, so intake refuses
+  it (`UnsupportedClientSource`).
 
 Current behaviour: [`capture-intake`](specs/capture-intake.md) and
 [`capability-model`](specs/capability-model.md).

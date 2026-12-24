@@ -28,16 +28,19 @@ pub enum ClientSource {
     AndroidShareTarget,
     /// The browser extension.
     BrowserExtension,
+    /// Platform, for a link that the user sent. The command does not name the channel.
+    SentLink,
     /// Telegram forwarding — no contract acquisition method exists for it yet.
     Telegram,
 }
 
 impl ClientSource {
     /// Every client source, exactly the declared inventory.
-    pub const ALL: [ClientSource; 4] = [
+    pub const ALL: [ClientSource; 5] = [
         ClientSource::IosShareExtension,
         ClientSource::AndroidShareTarget,
         ClientSource::BrowserExtension,
+        ClientSource::SentLink,
         ClientSource::Telegram,
     ];
 
@@ -48,6 +51,7 @@ impl ClientSource {
             "ios_share_extension" => Some(Self::IosShareExtension),
             "android_share_target" => Some(Self::AndroidShareTarget),
             "browser_extension" => Some(Self::BrowserExtension),
+            "sent_link" => Some(Self::SentLink),
             "telegram" => Some(Self::Telegram),
             _ => None,
         }
@@ -60,6 +64,7 @@ impl ClientSource {
             Self::IosShareExtension => "ios_share_extension",
             Self::AndroidShareTarget => "android_share_target",
             Self::BrowserExtension => "browser_extension",
+            Self::SentLink => "sent_link",
             Self::Telegram => "telegram",
         }
     }
@@ -71,6 +76,7 @@ impl ClientSource {
         match self {
             Self::IosShareExtension | Self::AndroidShareTarget => Some("share_extension"),
             Self::BrowserExtension => Some("browser_extension"),
+            Self::SentLink => Some("sent_link"),
             Self::Telegram => None,
         }
     }
