@@ -17,7 +17,7 @@ What a user can read from the archive: their captured and imported posts, and th
 | `GET /v1/instagram/data-exports` | A list of data exports, newest `received_at` first | [data-exports.json](../examples/read-routes/data-exports.json) |
 | `GET /v1/instagram/data-exports/{data_export_id}` | One data export | [data-export.json](../examples/read-routes/data-export.json) |
 
-- Nothing else answers below the prefix. Another path is `404` and another method on a route is `405`. The commands of the listener (`/v1/captures`, `/v1/data-exports`, `/v1/accounts/instagram/…`) are outside the prefix, so Edge does not reach them through it.
+- Nothing else answers below the prefix. Another path is `404` and another method on a route is `405`. The commands of the listener (`/v1/data-exports`, `/v1/accounts/instagram/…`) are outside the prefix, so Edge does not reach them through it.
 - Every answer has `Cache-Control: no-store`.
 - A time is a contract `WireTimestamp`: RFC 3339 in UTC with `Z`.
 - Each example is the answer of the real handler to synthetic rows. A test fails when a file and the handler differ.

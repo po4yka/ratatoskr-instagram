@@ -189,6 +189,13 @@ pub async fn apply_browser_capture_command(
     Ok(BrowserCaptureIngested::Preserved(submission))
 }
 
+/// Counter of commands that created a capture.
+const CAPTURES_ACCEPTED: &str = "instagram_capture_accepted_total";
+/// Counter of commands that found their capture.
+const CAPTURES_DEDUPLICATED: &str = "instagram_capture_deduplicated_total";
+/// Counter of commands that were rejected.
+const CAPTURES_REJECTED: &str = "instagram_capture_rejected_total";
+
 /// Applies the commands of the browser-capture durable, each in the transaction of its inbox row.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct BrowserCaptureHandler;
@@ -202,8 +209,19 @@ impl Handler for BrowserCaptureHandler {
         message: &Incoming,
     ) -> Result<Outcome, BoxError> {
         match apply_browser_capture_command(transaction, &message.subject, &message.payload).await {
-            Ok(BrowserCaptureIngested::Preserved(_)) => Ok(Outcome::Applied),
-            Ok(BrowserCaptureIngested::Rejected) => Ok(Outcome::Rejected),
+            Ok(BrowserCaptureIngested::Preserved(submission)) => {
+                let counter = if submission.is_reuse() {
+                    CAPTURES_DEDUPLICATED
+                } else {
+                    CAPTURES_ACCEPTED
+                };
+                metrics::counter!(counter).increment(1);
+                Ok(Outcome::Applied)
+            }
+            Ok(BrowserCaptureIngested::Rejected) => {
+                metrics::counter!(CAPTURES_REJECTED).increment(1);
+                Ok(Outcome::Rejected)
+            }
             Err(
                 error @ (CommandCaptureError::Capture(_)
                 | CommandCaptureError::Persistence(_)
@@ -212,6 +230,7 @@ impl Handler for BrowserCaptureHandler {
             Err(error) => {
                 // The class only, never the content (XR-021 CONTRACTS.md S02 rule 7).
                 tracing::warn!(%error, "an invalid Instagram command is rejected");
+                metrics::counter!(CAPTURES_REJECTED).increment(1);
                 Ok(Outcome::Rejected)
             }
         }
