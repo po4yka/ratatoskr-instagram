@@ -77,16 +77,22 @@ fn base() -> OffsetDateTime {
 }
 
 fn command(sequence: u8, permalink: &str) -> Vec<u8> {
-    command_at(sequence, permalink, "2026-08-27T11:59:00Z")
+    command_at(
+        sequence,
+        permalink,
+        "2026-08-27T11:59:00Z",
+        "2026-08-27T12:00:00Z",
+    )
 }
 
-fn command_at(sequence: u8, permalink: &str, captured_at: &str) -> Vec<u8> {
+/// A command with the time by the clock of the browser, and the time at which Platform issued it.
+fn command_at(sequence: u8, permalink: &str, captured_at: &str, issued_at: &str) -> Vec<u8> {
     let command_id = format!("01991000-0000-7000-8000-0000000001{sequence:02}");
     let operation_id = format!("01991000-0000-7000-8000-0000000002{sequence:02}");
     serde_json::to_vec(&json!({
         "command_id": command_id,
         "command_type": "social.capture.requested.v1",
-        "issued_at": "2026-08-27T12:00:00Z",
+        "issued_at": issued_at,
         "producer": "ratatoskr-platform",
         "aggregate_id": format!("operation:{operation_id}"),
         "correlation_id": format!("operation:{operation_id}"),
@@ -113,6 +119,10 @@ async fn ingest(test: &TestDatabase, sequence: u8) {
 }
 
 async fn deliver(test: &TestDatabase, command: Vec<u8>) {
+    assert_eq!(process(test, command).await, Disposition::Done);
+}
+
+async fn process(test: &TestDatabase, command: Vec<u8>) -> Disposition {
     let processor = InboxProcessor::new(
         test.database.pool().clone(),
         test.database.inbox().expect("the inbox"),
@@ -120,7 +130,7 @@ async fn deliver(test: &TestDatabase, command: Vec<u8>) {
         BrowserCaptureHandler,
     );
     let message = Incoming::new("cmd.instagram.capture.requested.v1", command);
-    assert_eq!(processor.process(&message).await, Disposition::Done);
+    processor.process(&message).await
 }
 
 async fn run(

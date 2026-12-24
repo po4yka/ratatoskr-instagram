@@ -29,6 +29,18 @@ async fn remove(test: &TestDatabase, removed_at: OffsetDateTime) -> TombstoneOut
         .expect("the capture is removed")
 }
 
+/// Erases the capture as a privacy request does.
+async fn erase(test: &TestDatabase) {
+    DeletionStore::new(&test.database)
+        .apply(DeletionRequest {
+            operation_id: Uuid::now_v7(),
+            user_ref: Uuid::parse_str(USER_ID).expect("a fixed owner"),
+            target: DeletionTarget::Capture(capture_id(test).await),
+        })
+        .await
+        .expect("the capture is erased");
+}
+
 /// `collected_at` of every post in the list.
 async fn listed(test: &TestDatabase) -> Vec<OffsetDateTime> {
     sqlx::query_scalar("select collected_at from instagram_archive.library_posts")
@@ -59,7 +71,11 @@ async fn a_removed_post_that_is_captured_again_comes_back() {
     );
     assert_eq!(listed(&test).await.len(), 0);
 
-    deliver(&test, command_at(2, PERMALINK, "2026-08-29T10:00:00Z")).await;
+    deliver(
+        &test,
+        command_at(2, PERMALINK, "2026-08-29T10:00:00Z", "2026-08-29T10:00:01Z"),
+    )
+    .await;
     assert_eq!(listed(&test).await, [datetime!(2026-08-29 10:00 UTC)]);
     assert_eq!(capture_state(&test).await.0, "accepted");
 
@@ -87,21 +103,72 @@ async fn a_removed_post_that_is_captured_again_comes_back() {
     cleanup(test).await;
 }
 
+/// Asserts that a command from before the removal, delivered after it, changes nothing.
+async fn assert_stays_removed(test: &TestDatabase) {
+    // The clock of the browser runs ahead, so only the time of Platform tells the order.
+    let late = command_at(2, PERMALINK, "2027-01-01T00:00:00Z", "2026-08-28T11:59:59Z");
+    assert_eq!(
+        process(test, late).await,
+        Disposition::Reject("rejected_by_handler")
+    );
+    run(test, &ScriptedSurface::new([]), base()).await;
+    assert_eq!(listed(test).await.len(), 0);
+    let reports = terminal_reports(test).await;
+    let last = reports.last().expect("the operation ended");
+    assert_eq!(last.pointer("/payload/status"), Some(&json!("failed")));
+    assert_eq!(
+        last.get("correlation_id"),
+        Some(&json!("operation:01991000-0000-7000-8000-000000000202"))
+    );
+    assert_eq!(fact_count(test, "social.source.removed.v1").await, 1);
+}
+
 #[tokio::test]
-async fn a_capture_from_before_the_removal_does_not_bring_the_post_back() {
+async fn a_command_from_before_the_removal_does_not_bring_the_post_back() {
     let test = TestDatabase::create().await.expect("a disposable database");
     ingest(&test, 1).await;
     run(&test, &ScriptedSurface::new([payload()]), base()).await;
     remove(&test, REMOVED_AT).await;
 
-    deliver(&test, command_at(2, PERMALINK, "2026-08-28T11:59:59Z")).await;
-    run(&test, &ScriptedSurface::new([]), base()).await;
-    assert_eq!(listed(&test).await.len(), 0);
+    assert_stays_removed(&test).await;
     assert_eq!(capture_state(&test).await.0, "tombstoned");
+    cleanup(test).await;
+}
+
+#[tokio::test]
+async fn a_command_from_before_a_privacy_deletion_does_not_bring_the_post_back() {
+    let test = TestDatabase::create().await.expect("a disposable database");
+    ingest(&test, 1).await;
+    run(&test, &ScriptedSurface::new([payload()]), base()).await;
+    erase(&test).await;
+
+    assert_stays_removed(&test).await;
+    let captures: i64 = sqlx::query_scalar("select count(*) from instagram_archive.captures")
+        .fetch_one(test.database.pool())
+        .await
+        .expect("the captures are countable");
+    assert_eq!(captures, 0);
+    cleanup(test).await;
+}
+
+#[tokio::test]
+async fn a_slow_clock_of_the_browser_does_not_make_a_new_capture_an_old_one() {
+    let test = TestDatabase::create().await.expect("a disposable database");
+    ingest(&test, 1).await;
+    run(&test, &ScriptedSurface::new([payload()]), base()).await;
+    remove(&test, REMOVED_AT).await;
+
+    let again = command_at(2, PERMALINK, "2026-08-28T11:50:00Z", "2026-08-28T12:00:05Z");
+    deliver(&test, again).await;
+    run(&test, &ScriptedSurface::new([payload()]), base()).await;
     assert_eq!(
-        terminal_reports(&test).await[1]["payload"]["status"],
-        "failed"
+        listed(&test).await,
+        [datetime!(2026-08-28 11:50 UTC)],
+        "the list shows the time of the capture"
     );
+    assert_eq!(captured_facts(&test).await, ["2026-08-28T11:50:00Z"]);
+    let reports = terminal_reports(&test).await;
+    assert_eq!(reports[1]["payload"]["status"], "succeeded");
     cleanup(test).await;
 }
 
@@ -110,17 +177,14 @@ async fn a_post_captured_again_after_a_privacy_deletion_can_be_removed_again() {
     let test = TestDatabase::create().await.expect("a disposable database");
     ingest(&test, 1).await;
     run(&test, &ScriptedSurface::new([payload()]), base()).await;
-    DeletionStore::new(&test.database)
-        .apply(DeletionRequest {
-            operation_id: Uuid::now_v7(),
-            user_ref: Uuid::parse_str(USER_ID).expect("a fixed owner"),
-            target: DeletionTarget::Capture(capture_id(&test).await),
-        })
-        .await
-        .expect("the capture is erased");
+    erase(&test).await;
 
     // The deletion stamps its own clock, so the second capture is far in the future.
-    deliver(&test, command_at(2, PERMALINK, "2100-01-01T00:00:00Z")).await;
+    deliver(
+        &test,
+        command_at(2, PERMALINK, "2100-01-01T00:00:00Z", "2100-01-01T00:00:01Z"),
+    )
+    .await;
     run(&test, &ScriptedSurface::new([payload()]), base()).await;
     assert_eq!(listed(&test).await.len(), 1);
     assert_eq!(
@@ -161,7 +225,11 @@ async fn every_fact_has_a_new_id_with_the_time_of_its_recording() {
     run(&test, &ScriptedSurface::new([payload()]), base()).await;
     let first = fact_ids(&test).await;
     remove(&test, REMOVED_AT).await;
-    deliver(&test, command_at(2, PERMALINK, "2026-08-29T10:00:00Z")).await;
+    deliver(
+        &test,
+        command_at(2, PERMALINK, "2026-08-29T10:00:00Z", "2026-08-29T10:00:01Z"),
+    )
+    .await;
     run(&test, &ScriptedSurface::new([payload()]), base()).await;
 
     let later = fact_ids(&test).await;

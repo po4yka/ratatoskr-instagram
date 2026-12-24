@@ -61,7 +61,7 @@ The digest of a capture snapshot is the SHA-256 of the canonical JSON of this ob
 
 - Only library functions write a removal today. Planned: a route or a command that starts one.
 - A tombstone and its removal fact commit together, and a second tombstone of the same capture adds nothing.
-- When the owner captures a removed post again, the service forgets the facts of the first capture and publishes a captured fact with the new time. Knowledge accepts it, because it is later than the removal.
+- When the owner captures a removed post again, the service forgets the facts of the first capture and publishes a captured fact with the new time. Knowledge accepts it, because its `event_id` is later than the one of the removal.
 - The fact holds only the source identity, the owner, the reason and the removal time. It says nothing about a deletion on Instagram or about the native Saved list.
 - [privacy-deletion.md](privacy-deletion.md) says when a remaining holding suppresses the fact.
 - The service reports local erasure, blob deletion and the delivery of the removal separately. It never reports data in Knowledge as deleted without evidence from Knowledge.

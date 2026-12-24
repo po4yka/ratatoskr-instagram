@@ -133,6 +133,9 @@ pub struct CaptureRequest {
     pub url: String,
     /// When the user performed the save, per the submitting client.
     pub captured_at: OffsetDateTime,
+    /// When Platform issued the request. It orders the request against a removal, because
+    /// `captured_at` can be the clock of a browser.
+    pub issued_at: OffsetDateTime,
     /// Which Ratatoskr client delivered the capture.
     pub client_source: ClientSource,
     /// Optional private user note.
@@ -198,6 +201,9 @@ pub enum CaptureError {
     /// grammar yet.
     #[error("the client source has no supported acquisition method yet")]
     UnsupportedClientSource,
+    /// The owner removed the post after this request was issued.
+    #[error("the post was removed after the capture was requested")]
+    RemovedSince,
     /// No capture exists under the given id.
     #[error("no capture exists under this id")]
     UnknownCapture,
@@ -251,6 +257,12 @@ pub(crate) async fn submit_capture_in_transaction(
     let Some(acquisition_method) = request.client_source.acquisition_wire_method() else {
         return Err(CaptureError::UnsupportedClientSource);
     };
+    if removed_since(transaction, request, &permalink.url)
+        .await
+        .map_err(CaptureError::Persistence)?
+    {
+        return Err(CaptureError::RemovedSince);
+    }
     let inserted = sqlx::query(
         "insert into instagram_archive.captures \
              (capture_id, user_ref, canonical_url, acquisition_method, saved_authority, \
@@ -300,11 +312,28 @@ pub(crate) async fn submit_capture_in_transaction(
     })
 }
 
-/// Turns a removed capture into a new one when the owner captured the link again after the removal,
-/// and returns whether it did.
+/// Whether the owner removed this source at or after the time of the request. A late delivery of an
+/// old request must not bring the post back, also when the removal erased the capture.
+async fn removed_since(
+    transaction: &mut sqlx::PgConnection,
+    request: &CaptureRequest,
+    canonical_url: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "select exists (select 1 from instagram_archive.local_source_removals \
+                        where user_ref = $1 and social_source_id = $2 and removed_at >= $3)",
+    )
+    .bind(request.user_ref)
+    .bind(source_identity(request.user_ref, canonical_url))
+    .bind(request.issued_at)
+    .fetch_one(transaction)
+    .await
+}
+
+/// Turns a removed capture into a new one, and returns whether there was one.
 ///
-/// Knowledge deleted what it had of the source, and refuses a fact that is not later than the
-/// removal. So the capture takes the time of the new request, forgets its analysis links and its
+/// Knowledge deleted what it had of the source, and needs a fact that is recorded after the removal.
+/// So the capture takes the time of the new request, forgets its analysis links and its
 /// published facts, and its next resolution publishes a captured fact again. The removal facts stay.
 async fn revive_removed(
     transaction: &mut sqlx::PgConnection,
@@ -313,14 +342,11 @@ async fn revive_removed(
     acquisition_method: &str,
 ) -> Result<bool, sqlx::Error> {
     let revived: Option<Uuid> = sqlx::query_scalar(
-        "update instagram_archive.captures capture \
+        "update instagram_archive.captures \
          set status = 'accepted', media_id = null, acquisition_method = $3, client_source = $4, \
              note = $5, client_idempotency_key = $6, captured_at = $7, \
              resolution_attempts = 0, next_resolution_at = null \
          where user_ref = $1 and canonical_url = $2 and status = 'tombstoned' \
-           and not exists (select 1 from instagram_archive.local_source_removals removal \
-                           where removal.capture_id = capture.capture_id \
-                             and removal.removed_at >= $7) \
          returning capture_id",
     )
     .bind(request.user_ref)
@@ -358,11 +384,10 @@ async fn lift_removal_guard(
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         "delete from instagram_archive.local_source_removals \
-         where user_ref = $1 and social_source_id = $2 and removed_at < $3",
+         where user_ref = $1 and social_source_id = $2",
     )
     .bind(request.user_ref)
     .bind(source_identity(request.user_ref, canonical_url))
-    .bind(request.captured_at)
     .execute(transaction)
     .await?;
     Ok(())
