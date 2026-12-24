@@ -702,3 +702,21 @@ async fn the_examples_are_what_the_handlers_answer() {
     drop(importer);
     test.cleanup().await.expect("cleanup must drop");
 }
+
+/// The capture command of the bus is the one way in.
+#[tokio::test]
+async fn a_capture_has_no_http_route() {
+    let test = TestDatabase::create().await.expect("a fresh test database");
+    let request = Request::builder()
+        .method("POST")
+        .uri("/v1/captures")
+        .header("content-type", "application/json")
+        .body(Body::from("{}"))
+        .expect("the request builds");
+    let response = ratatoskr_instagram_archive_service::product_router(test.database.clone())
+        .oneshot(request)
+        .await
+        .expect("the router answers");
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    test.cleanup().await.expect("cleanup drops the database");
+}

@@ -1,6 +1,6 @@
 # /etc/ratatoskr/instagram.conf, root:ratatoskr-instagram 0640. systemd reads it as root and hands the values to the service process, so no secret is world-readable or on a command line.
 
-# The operator plane (/health/live, /health/ready, /metrics, /version) and the product API (the read routes under /v1/instagram that Edge proxies, POST /v1/captures, data exports). Both bind loopback only and the service refuses any other address. The ports are the allocation in the workspace docs/DEPLOYMENT_TARGET.md.
+# The operator plane (/health/live, /health/ready, /metrics, /version) and the product API (the read routes under /v1/instagram that Edge proxies, data exports). Both bind loopback only and the service refuses any other address. The ports are the allocation in the workspace docs/DEPLOYMENT_TARGET.md.
 RATATOSKR__ADMIN__LISTEN_ADDRESS=127.0.0.1:9082
 RATATOSKR__API__LISTEN_ADDRESS=127.0.0.1:8095
 

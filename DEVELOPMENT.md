@@ -58,7 +58,7 @@ byte-identical to `.github/workflows/ci.yml`.
 docker compose up -d
 RATATOSKR__BUS__URL=nats://127.0.0.1:14225 cargo run -p ratatoskr-instagram-archive-service
 # operator plane on 127.0.0.1:9082: /health/live /health/ready /metrics /version
-# product plane on 127.0.0.1:8095: GET /v1/instagram/*, POST /v1/captures, POST/GET /v1/data-exports
+# product plane on 127.0.0.1:8095: GET /v1/instagram/*, POST/GET /v1/data-exports
 ```
 
 `deploy/systemd/instagram.conf.example` is the operator example: the loopback listeners `127.0.0.1:9082` and `127.0.0.1:8095`, the database URL, the bus URL with `RATATOSKR__BUS__NKEY_SEED_PATH=/etc/ratatoskr/instagram.nkey`, and the public-resolution keys. `services/instagram-archive/tests/boot.rs::the_shipped_example_loads` loads it through the configuration loader, so it cannot rot. `deploy/systemd/ratatoskr-instagram.service` is the unit, and `services/instagram-archive/tests/unit_file.rs` compares it with the example. A Meta app access token with `instagram_oembed` access, stored in the file `ACCESS_TOKEN_PATH` names, is an external prerequisite that this repository cannot provision; without it the process refuses to start with a bus configured.

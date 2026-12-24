@@ -1,6 +1,6 @@
 # Capture intake
 
-How the service accepts an explicit capture of one Instagram permalink: over HTTP on the product listener, and as a browser command from the broker. Platform and the clients behind it see the answers and the operation reports.
+How the service accepts an explicit capture of one Instagram permalink: as a command from the broker, which is the one way in. Platform and the clients behind it see the operation reports.
 
 ## Canonical permalink
 
@@ -53,19 +53,6 @@ The library function that records an unavailable outcome keeps the attempt truth
 
 [public-resolution.md](public-resolution.md) describes how the resolver reaches these outcomes.
 
-## `POST /v1/captures`
-
-The product listener takes `user_ref`, `platform` (always `instagram`), `canonical_url`, `captured_at` (RFC 3339), `source`, an optional `note` and an optional `Idempotency-Key` header.
-
-| Status | Meaning |
-|---|---|
-| `201` | The capture is new |
-| `200` | The capture existed, and the answer marks it as reused |
-| `400` | Refused: `invalid_request` (body or timestamp), `unknown_platform`, `unsupported_client_source` or `unsupported_url` |
-| `500` | `internal_error` |
-
-A refused request stores no capture. An answer never contains a database error or an internal detail.
-
 ## Browser capture command
 
 One transaction does all of this for an accepted command:
@@ -82,6 +69,7 @@ The other rules are:
 - A second operation for the same permalink gets its own row on the same capture. If that capture is `unavailable`, it returns to `accepted` with zero resolution attempts.
 - A command that names an operation and an owner, but a permalink that the service cannot map, gets one terminal `failed` report with code `social.source.unavailable`, not retryable, in the transaction of its inbox claim. No capture exists, so the report aggregates on the operation.
 - A command that cannot be read or breaks its contract is rejected: the inbox records it and the bus stops delivering it.
+- The counters `instagram_capture_accepted_total`, `instagram_capture_deduplicated_total` and `instagram_capture_rejected_total` count the commands by what they did.
 - A database failure is not a rejection. The inbox claim rolls back, the delivery is retried and no report exists.
 
-Tests: `crates/instagram-archive/tests/permalink.rs`, `crates/instagram-archive/tests/capture.rs`, `crates/instagram-archive/tests/browser_command.rs`, `services/instagram-archive/tests/capture_api.rs`.
+Tests: `crates/instagram-archive/tests/permalink.rs`, `crates/instagram-archive/tests/capture.rs`, `crates/instagram-archive/tests/browser_command.rs`, `services/instagram-archive/tests/nats_browser_capture.rs`.
