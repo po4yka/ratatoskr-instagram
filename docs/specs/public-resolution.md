@@ -38,6 +38,7 @@ One pure function maps the answer to an outcome:
 
 - The answer of the endpoint serves one purpose: it shows whether the post is available. Every field of it, such as the title, the author, the dimensions, a thumbnail or the embed markup, stays only in the raw revision. The service never guesses a column from it.
 - A capture has no text. Meta allows the oEmbed answer only for showing the post, so neither the title nor the embed markup becomes a text of the archive or of a fact. The fact has no `text`, never an empty one.
+- A text that another source gave to the media row stays when a capture resolves. An import keeps its own row, which a capture never touches.
 - A capture is therefore a saved link. Its operation ends with the success report of this service (`succeeded`, stage `capture_preserved`), because there is no text that Knowledge could analyse. The service never hands the operation over. The user gets the permalink, the time of the capture and the availability. The read routes mark it with `"text": null`.
 - The media row records acquisition `public_resolution`, authority `explicit_user_capture` and the collapsed upstream status. A public answer proves nothing about the native Saved list.
 - The capture links to the media row and becomes `resolved`. Its captured time, note and canonical URL do not change.

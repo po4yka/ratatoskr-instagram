@@ -20,6 +20,7 @@ Which source facts the service publishes, what they contain, and how the outbox 
 
 ## Identity
 
+- `event_id` is a UUIDv7 that is made when the fact is recorded. It never comes from `captured_at` or from the command, and a new capture never uses an old id again. Knowledge orders a removal against a capture by the time inside it.
 - `social_source_id` is a lowercase UUID that stays the same for every fact about one source of one owner.
 - For a capture it comes from the owner and the canonical permalink. For own media and Data Export it comes from the owner and the provider media identity, whatever the permalink, the caption, the username, the checkpoint or the generation.
 - Two owners of the same post have different ids. Their `external_post_id` is the same.
