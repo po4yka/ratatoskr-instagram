@@ -533,28 +533,20 @@ async fn build_snapshot(
     // `observed_at` is when the current state was observed: the newest of the capture's own
     // time, the current revision's resolution and the projection's last observation (a deletion
     // upstream appends no revision but moves the projection).
-    let Some((caption, raw_blob_hex, byte_size, upstream_status, observed_at)) = sqlx::query_as::<
-        _,
-        (
-            Option<String>,
-            String,
-            i64,
-            Option<String>,
-            time::OffsetDateTime,
-        ),
-    >(
-        "select m.caption, b.blob_ref, b.byte_size, m.upstream_status, \
+    let Some((raw_blob_hex, byte_size, upstream_status, observed_at)) =
+        sqlx::query_as::<_, (String, i64, Option<String>, time::OffsetDateTime)>(
+            "select b.blob_ref, b.byte_size, m.upstream_status, \
                     greatest(c.captured_at, r.resolved_at, m.updated_at) \
          from instagram_archive.captures c \
          join instagram_archive.media m on m.media_id = c.media_id \
          join instagram_archive.media_revisions r on r.revision_id = m.current_revision_id \
          join instagram_archive.raw_records b on b.raw_record_id = r.raw_record_id \
          where c.capture_id = $1",
-    )
-    .bind(capture_id)
-    .fetch_optional(&mut *connection)
-    .await
-    .map_err(PublishError::Persistence)?
+        )
+        .bind(capture_id)
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(PublishError::Persistence)?
     else {
         return Err(PublishError::NothingToPublish(capture_id));
     };
@@ -564,12 +556,6 @@ async fn build_snapshot(
         FactKind::Updated => observed_at,
     };
 
-    let text = match caption {
-        Some(ref body) if !body.is_empty() => Some(PostText::parse(body).map_err(|error| {
-            text_violation(capture_id, format!("stored caption rejected: {error}"))
-        })?),
-        _ => None,
-    };
     let upstream = match upstream_status.as_deref() {
         Some("available") | None => UpstreamAvailability::Available,
         Some("deleted") => UpstreamAvailability::DeletedUpstream,
@@ -593,7 +579,9 @@ async fn build_snapshot(
         author: None,
         published_at: None,
         captured_at: instant_from_time(fact_time, capture_id)?,
-        text,
+        // No source that may be archived gives a capture its text. The media row can hold the
+        // caption of a connected account, which is not what this capture proves.
+        text: None,
         media: Vec::new(),
         relations: Vec::new(),
         folders: Vec::new(),

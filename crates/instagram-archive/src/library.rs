@@ -14,9 +14,6 @@ use uuid::Uuid;
 use crate::database::{Database, PersistenceError};
 use crate::publishing::{instant_from_time, own_media_source_identity, source_identity};
 
-/// How many characters of a text a list shows.
-pub const EXCERPT_CHARACTERS: i32 = 280;
-
 /// The page key of a row: its instant, then its identifier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PageKey {
@@ -90,7 +87,7 @@ pub struct ListedPost {
     /// The shared members.
     #[serde(flatten)]
     pub facts: PostFacts,
-    /// The first [`EXCERPT_CHARACTERS`] characters of the text.
+    /// The start of the text. Always `None` today: neither a capture nor an export has a text.
     pub excerpt: Option<String>,
 }
 
@@ -100,7 +97,7 @@ pub struct Post {
     /// The shared members.
     #[serde(flatten)]
     pub facts: PostFacts,
-    /// The whole text of the source, as plain text.
+    /// The whole text of the source, as plain text. Always `None` today, like the excerpt.
     pub text: Option<String>,
 }
 
@@ -213,7 +210,6 @@ struct PostRow {
     saved_authority: String,
     media_type: Option<String>,
     archived: Option<bool>,
-    text: Option<String>,
     availability: Option<String>,
     observed_at: Option<OffsetDateTime>,
 }
@@ -230,7 +226,6 @@ impl FromRow<'_, PgRow> for PostRow {
             saved_authority: row.try_get("saved_authority")?,
             media_type: row.try_get("media_type")?,
             archived: row.try_get("archived")?,
-            text: row.try_get("text")?,
             availability: row.try_get("availability")?,
             observed_at: row.try_get("observed_at")?,
         })
@@ -279,17 +274,16 @@ impl FromRow<'_, PgRow> for ExportRow {
     }
 }
 
-// An imported post borrows no text and no media facts from the shared media row: another
-// source may have filled them, and the export did not name them.
+// No post borrows a text from the shared media row, and an imported post borrows no media facts
+// from it: another source may have filled them.
 macro_rules! post_query {
-    ($text:literal, $rest:literal) => {
+    ($rest:literal) => {
         concat!(
             "select p.source_id, p.canonical_url, p.author, p.collected_at, p.import_run_id,
                     coalesce(c.acquisition_method, 'data_export') as method,
                     coalesce(c.saved_authority, 'export_observation') as saved_authority,
-                    m.media_type, m.media_state = 'bytes_archived' as archived, ",
-            $text,
-            " as text, o.availability, o.observed_at
+                    m.media_type, m.media_state = 'bytes_archived' as archived,
+                    o.availability, o.observed_at
              from instagram_archive.library_posts p
              left join instagram_archive.captures c on c.capture_id = p.capture_id
              left join instagram_archive.media m on m.media_id = c.media_id
@@ -319,10 +313,9 @@ macro_rules! export_query {
     };
 }
 
-/// One page of posts: owner, instant and identifier of the last key, row limit, excerpt length.
+/// One page of posts: owner, instant and identifier of the last key, row limit.
 /// The coalesced bounds keep the row comparison an index condition on the first page too.
 pub const POSTS_PAGE_QUERY: &str = post_query!(
-    "left(m.caption, $5)",
     "where p.user_ref = $1
        and (p.collected_at, p.source_id)
            < (coalesce($2, 'infinity'::timestamptz),
@@ -356,13 +349,14 @@ impl Database {
             .bind(after.map(|key| key.at))
             .bind(after.map(|key| key.id))
             .bind(i64::from(limit) + 1)
-            .bind(EXCERPT_CHARACTERS)
             .fetch_all(self.pool())
             .await
             .map_err(PersistenceError::Query)?;
         page(rows, limit, PostRow::key, |row| {
-            let (facts, excerpt) = row.into_parts()?;
-            Ok(ListedPost { facts, excerpt })
+            Ok(ListedPost {
+                facts: row.into_facts()?,
+                excerpt: None,
+            })
         })
     }
 
@@ -376,18 +370,18 @@ impl Database {
         owner: Uuid,
         source_id: Uuid,
     ) -> Result<Option<Post>, PersistenceError> {
-        let row: Option<PostRow> = sqlx::query_as(post_query!(
-            "m.caption",
-            "where p.source_id = $1 and p.user_ref = $2"
-        ))
-        .bind(source_id)
-        .bind(owner)
-        .fetch_optional(self.pool())
-        .await
-        .map_err(PersistenceError::Query)?;
+        let row: Option<PostRow> =
+            sqlx::query_as(post_query!("where p.source_id = $1 and p.user_ref = $2"))
+                .bind(source_id)
+                .bind(owner)
+                .fetch_optional(self.pool())
+                .await
+                .map_err(PersistenceError::Query)?;
         row.map(|row| {
-            let (facts, text) = row.into_parts()?;
-            Ok(Post { facts, text })
+            Ok(Post {
+                facts: row.into_facts()?,
+                text: None,
+            })
         })
         .transpose()
     }
@@ -462,7 +456,7 @@ impl PostRow {
         }
     }
 
-    fn into_parts(self) -> Result<(PostFacts, Option<String>), PersistenceError> {
+    fn into_facts(self) -> Result<PostFacts, PersistenceError> {
         let media = self
             .media_type
             .map(|media_type| PostMedia {
@@ -471,7 +465,7 @@ impl PostRow {
             })
             .into_iter()
             .collect();
-        let facts = PostFacts {
+        Ok(PostFacts {
             source_id: self.source_id,
             permalink: self.canonical_url,
             author: self.author,
@@ -486,8 +480,7 @@ impl PostRow {
                 state: self.availability.unwrap_or_else(|| "unknown".to_owned()),
                 observed_at: self.observed_at.map(wire).transpose()?,
             },
-        };
-        Ok((facts, self.text))
+        })
     }
 }
 

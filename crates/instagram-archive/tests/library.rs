@@ -79,7 +79,7 @@ async fn a_page_walks_the_index_of_its_key_without_a_sort() {
     for at in [None, Some(middle)] {
         let id = at.map(|_| Uuid::max());
         let posts = plan(pool, POSTS_PAGE_QUERY, |query| {
-            query.bind(owner).bind(at).bind(id).bind(26_i64).bind(280)
+            query.bind(owner).bind(at).bind(id).bind(26_i64)
         })
         .await
         .expect("a readable plan");

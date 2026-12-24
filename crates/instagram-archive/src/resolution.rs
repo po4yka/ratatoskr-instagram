@@ -117,15 +117,13 @@ pub trait PublicSurface: Send + Sync {
 
 /// The normalized projection written into the media row for one payload.
 ///
-/// Only what the payload grammar exposes and the store models: the media type
-/// implied by the permalink kind, and title text when the grammar carries one.
-/// Everything else survives solely inside the raw revision bytes.
+/// Only the media type implied by the permalink kind. Meta allows the answer of oEmbed only for
+/// showing the post, so no text of it, the title included, becomes the text of the post. The
+/// answer survives solely inside the raw revision bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NormalizedMedia {
     /// The media type implied by the permalink kind.
     pub media_type: &'static str,
-    /// The title text carried by the payload, when present and non-empty.
-    pub caption: Option<String>,
 }
 
 /// Why a payload could not be normalized.
@@ -151,17 +149,6 @@ pub const fn kind_media_type(kind: permalink::PermalinkKind) -> &'static str {
     }
 }
 
-/// The payload fields this parser reads, per the documented surface grammar.
-///
-/// Deliberately minimal: everything outside these fields stays in the raw
-/// revision bytes and never reaches a normalized column.
-#[derive(serde::Deserialize)]
-struct PayloadGrammar {
-    /// Title text carried by the surface, when present.
-    #[serde(default)]
-    title: Option<String>,
-}
-
 /// Normalizes one payload document into its stored projection.
 ///
 /// Deterministic by construction: a pure function of payload bytes and the
@@ -175,15 +162,10 @@ pub fn normalize(
     payload: &str,
     kind: permalink::PermalinkKind,
 ) -> Result<NormalizedMedia, NormalizeError> {
-    let grammar: PayloadGrammar =
+    let _: serde_json::Map<String, serde_json::Value> =
         serde_json::from_str(payload).map_err(|_| NormalizeError::Malformed)?;
-    let caption = grammar
-        .title
-        .map(|text| text.trim().to_owned())
-        .filter(|text| !text.is_empty());
     Ok(NormalizedMedia {
         media_type: kind_media_type(kind),
-        caption,
     })
 }
 
@@ -331,8 +313,8 @@ impl Database {
         .await
         .map_err(ResolutionError::Persistence)?;
 
-        let prior_projection: Option<(String, Option<String>)> = sqlx::query_as(
-            "select media_type, caption from instagram_archive.media where permalink = $1",
+        let prior_media_type: Option<String> = sqlx::query_scalar(
+            "select media_type from instagram_archive.media where permalink = $1",
         )
         .bind(&permalink.url)
         .fetch_optional(&mut *transaction)
@@ -404,11 +386,7 @@ impl Database {
         .await
         .map_err(ResolutionError::Persistence)?;
 
-        let normalized_changed = prior_projection
-            .as_ref()
-            .is_none_or(|(media_type, caption)| {
-                media_type != normalized.media_type || caption != &normalized.caption
-            });
+        let normalized_changed = prior_media_type.as_deref() != Some(normalized.media_type);
         if !capture_has_fact || normalized_changed {
             let fact_kind = if capture_has_fact {
                 crate::publishing::FactKind::Updated
@@ -448,13 +426,12 @@ impl Database {
         if let Some((media_id,)) = existing {
             sqlx::query(
                 "update instagram_archive.media \
-                 set media_type = $2, caption = $3, upstream_status = 'available', \
-                     updated_at = $4 \
+                 set media_type = $2, upstream_status = 'available', \
+                     updated_at = $3 \
                  where media_id = $1",
             )
             .bind(media_id)
             .bind(normalized.media_type)
-            .bind(normalized.caption.clone())
             .bind(resolved_at)
             .execute(&mut *transaction)
             .await
@@ -465,14 +442,13 @@ impl Database {
         let media_id = Uuid::now_v7();
         sqlx::query(
             "insert into instagram_archive.media \
-             (media_id, permalink, media_type, caption, acquisition_method, saved_authority, \
+             (media_id, permalink, media_type, acquisition_method, saved_authority, \
               upstream_status) \
-             values ($1, $2, $3, $4, $5, $6, 'available')",
+             values ($1, $2, $3, $4, $5, 'available')",
         )
         .bind(media_id)
         .bind(&permalink.url)
         .bind(normalized.media_type)
-        .bind(normalized.caption.clone())
         .bind(PUBLIC_RESOLUTION_METHOD)
         .bind(RESOLUTION_AUTHORITY)
         .execute(&mut *transaction)
@@ -594,11 +570,6 @@ mod tests {
             normalized.media_type, "reel",
             "a reel permalink carries its media type"
         );
-        assert_eq!(
-            normalized.caption.as_deref(),
-            Some("A public reel about composition"),
-            "the grammar's title text is the caption"
-        );
     }
 
     #[test]
@@ -641,18 +612,6 @@ mod tests {
             normalize(&with_extra, permalink::PermalinkKind::Reel),
             "fields outside the grammar must not influence the projection"
         );
-    }
-
-    #[test]
-    fn blank_or_missing_title_normalizes_to_no_caption() {
-        for payload in ["{}", "{\"title\":\"\"}", "{\"title\":\"   \"}"] {
-            let normalized = normalize(payload, permalink::PermalinkKind::Post)
-                .expect("an object without usable title still parses");
-            assert_eq!(
-                normalized.caption, None,
-                "{payload} carries no caption text"
-            );
-        }
     }
 
     #[test]

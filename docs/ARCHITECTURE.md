@@ -268,12 +268,13 @@ A resolution result can include:
 - provider object ID;
 - canonical URL;
 - author/account display metadata;
-- caption or public text;
 - media type and dimensions;
 - thumbnail/embed representation;
 - publication timestamp when available;
 - provider response/blob reference;
 - resolution timestamp and capability version.
+
+The answer of oEmbed gives no text: Meta allows it only for showing the post.
 
 Public resolution is not a general-purpose scraper. If the official resolver no longer supports a URL, the service records `content_unavailable` without attempting hidden browser-session access.
 

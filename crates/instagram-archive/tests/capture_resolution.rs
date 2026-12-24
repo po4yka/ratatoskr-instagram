@@ -243,13 +243,15 @@ async fn a_payload_resolves_the_capture_and_reports_success_once() {
 }
 
 #[tokio::test]
-async fn a_post_without_a_text_ends_as_a_saved_link_and_invents_no_text() {
+async fn a_capture_by_link_ends_as_a_saved_link_without_a_text() {
     let test = TestDatabase::create().await.expect("a disposable database");
     ingest(&test, 1).await;
-    let body = r#"{"html":"<blockquote>words of the post</blockquote>"}"#.to_owned();
-    let surface = ScriptedSurface::new([SurfaceOutcome::Payload { body }]);
+    assert!(
+        REEL_FIXTURE.contains("\"title\""),
+        "Meta could send a title"
+    );
 
-    run(&test, &surface, base()).await;
+    run(&test, &ScriptedSurface::new([payload()]), base()).await;
 
     let reports = terminal_reports(&test).await;
     assert_eq!(reports.len(), 1);
@@ -263,6 +265,11 @@ async fn a_post_without_a_text_ends_as_a_saved_link_and_invents_no_text() {
     .expect("one captured fact exists");
     assert_eq!(source.get("text"), None, "{source}");
     assert_eq!(source["permalink"], PERMALINK);
+    let stored: Option<String> = sqlx::query_scalar("select caption from instagram_archive.media")
+        .fetch_one(test.database.pool())
+        .await
+        .expect("one media row exists");
+    assert_eq!(stored, None, "the title does not reach the row");
     cleanup(test).await;
 }
 

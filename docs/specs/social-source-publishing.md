@@ -13,9 +13,9 @@ Which source facts the service publishes, what they contain, and how the outbox 
 
 - The fact commits in the transaction that writes the state change. If that transaction rolls back, no fact exists.
 - A capture gets exactly one captured fact. A replay, a repeated own-media run and a repeated reconciliation add none.
-- A refresh with the same media type and caption publishes nothing.
+- A refresh of a capture that finds the post again publishes nothing. A changed title in the oEmbed answer is not a change of the post.
 - An update carries the whole current snapshot. A consumer needs no earlier event.
-- A failed resolution publishes no source fact. The one exception is a deletion observed for a source that was already preserved: it publishes an update with `upstream_availability = deleted_upstream`, and the text and the media references stay.
+- A failed resolution publishes no source fact. The one exception is a deletion observed for a source that was already preserved: it publishes an update with `upstream_availability = deleted_upstream`, and the rest of the snapshot stays.
 - Absence from a Data Export publishes nothing. It removes nothing and changes no upstream availability.
 
 ## Identity
@@ -48,11 +48,11 @@ The digest of a capture snapshot is the SHA-256 of the canonical JSON of this ob
 
 ```text
 {"domain":"instagram.snapshot-content","permalink":<canonical permalink>,
- "external_post_id":<shortcode>,"caption":<caption or null>,
+ "external_post_id":<shortcode>,"caption":<text or null>,
  "upstream":"available"|"deleted"|"unavailable","media":[]}
 ```
 
-- One function computes it from the snapshot. A changed caption gives another digest, and so does an observed deletion. Two builds from the same rows give the same one.
+- One function computes it from the snapshot. A capture has no text, so its `caption` is `null`. An observed deletion gives another digest, and so would another text. Two builds from the same rows give the same one.
 - An own-media digest covers the provider media id, the permalink, the caption, the publication time and the media. A Data Export digest covers the normalized record.
 
 ## Removals
