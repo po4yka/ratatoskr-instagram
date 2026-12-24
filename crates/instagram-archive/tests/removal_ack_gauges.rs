@@ -33,19 +33,17 @@ async fn an_unacknowledged_removal_is_not_unpublished_work() {
     let test = TestDatabase::create().await.expect("a disposable database");
     let owner = Uuid::now_v7();
     let removal = Uuid::now_v7();
-    let removed_at = time::OffsetDateTime::now_utc() - time::Duration::seconds(120);
     sqlx::query(
         "insert into instagram_archive.outbox (message_id, subject, payload, published_at) \
-         values ($1, $2, $3, now())",
+         values ($1, $2, \
+                 $3 || jsonb_build_object('occurred_at', now() - interval '120 seconds'), \
+                 now())",
     )
     .bind(removal)
     .bind(REMOVAL_SUBJECT)
     .bind(json!({
         "event_id": removal.to_string(),
         "tenant_id": format!("user:{owner}"),
-        "occurred_at": removed_at
-            .format(&time::format_description::well_known::Rfc3339)
-            .expect("a wire instant"),
     }))
     .execute(test.database.pool())
     .await
