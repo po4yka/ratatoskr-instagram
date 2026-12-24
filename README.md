@@ -202,7 +202,7 @@ A capture enters only as the command `social.capture.requested.v1` that Platform
 [Browser command consumer](#browser-command-consumer)). There is no HTTP route for it. Instagram:
 
 1. validates and canonicalizes the supported URL shape into one stable permalink (`https://www.instagram.com/{p|reel|tv}/{shortcode}/`);
-2. deduplicates on `(user_ref, canonical_url)`: a repeated delivery of the same share reuses the original capture untouched, whatever the new timestamp or idempotency key;
+2. deduplicates on `(user_ref, canonical_url)`: a repeated delivery of the same share reuses the original capture untouched, whatever the new timestamp or idempotency key. Only a post that the owner removed comes back as a new capture;
 3. stores the capture with provenance fixed at `explicit_user_capture` and the acquisition method implied by the client source; the platform `Idempotency-Key` is kept for correlation only;
 4. when public resolution fails, appends an availability observation and marks the capture `unavailable`, preserving the URL, save time, and note truthfully instead of fabricating content;
 5. publishes `social.source.captured.v1` at first preservation and `social.source.updated.v1` when the stored normalized record changes. The `content_digest` of a fact is the SHA-256 of the canonical JSON of what the snapshot states (domain `instagram.snapshot-content`, permalink, shortcode, text, upstream availability, media), so a post deleted upstream is a new digest. A capture is a saved link: it has no text, because Meta allows the oEmbed answer only for showing the post; an updated fact carries the instant the change was observed as `captured_at`, and a captured fact carries the capture time (XR-021 CONTRACTS.md R5-09);

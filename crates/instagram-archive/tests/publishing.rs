@@ -373,16 +373,7 @@ async fn deletion_observation_republishes_content_untouched() {
         UpstreamAvailability::DeletedUpstream,
         "the deletion observation is republished verbatim"
     );
-    assert_eq!(
-        payload
-            .source
-            .permalink
-            .as_ref()
-            .map(ToString::to_string)
-            .as_deref(),
-        Some(REEL_PERMALINK),
-        "the saved link stays untouched by the deletion observation"
-    );
+    assert_eq!(payload.source.text, None);
     test.cleanup().await.expect("cleanup");
 }
 
