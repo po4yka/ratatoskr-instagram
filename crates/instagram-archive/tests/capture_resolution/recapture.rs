@@ -114,12 +114,13 @@ async fn assert_stays_removed(test: &TestDatabase) {
     run(test, &ScriptedSurface::new([]), base()).await;
     assert_eq!(listed(test).await.len(), 0);
     let reports = terminal_reports(test).await;
-    let last = reports.last().expect("the operation ended");
-    assert_eq!(last.pointer("/payload/status"), Some(&json!("failed")));
-    assert_eq!(
-        last.get("correlation_id"),
-        Some(&json!("operation:01991000-0000-7000-8000-000000000202"))
-    );
+    let operation = json!("operation:01991000-0000-7000-8000-000000000202");
+    let ends: Vec<_> = reports
+        .iter()
+        .filter(|report| report.get("correlation_id") == Some(&operation))
+        .map(|report| report.pointer("/payload/status"))
+        .collect();
+    assert_eq!(ends, [Some(&json!("failed"))]);
     assert_eq!(fact_count(test, "social.source.removed.v1").await, 1);
 }
 
@@ -149,6 +150,49 @@ async fn a_command_from_before_a_privacy_deletion_does_not_bring_the_post_back()
         .expect("the captures are countable");
     assert_eq!(captures, 0);
     cleanup(test).await;
+}
+
+#[tokio::test]
+async fn a_late_command_does_not_bring_back_a_post_that_was_never_resolved() {
+    for erased in [false, true] {
+        let test = TestDatabase::create().await.expect("a disposable database");
+        ingest(&test, 1).await;
+        if erased {
+            erase(&test).await;
+        } else {
+            remove(&test, REMOVED_AT).await;
+        }
+
+        assert_stays_removed(&test).await;
+        cleanup(test).await;
+    }
+}
+
+#[tokio::test]
+async fn a_command_from_between_two_removals_does_not_bring_the_post_back() {
+    for erased in [false, true] {
+        let test = TestDatabase::create().await.expect("a disposable database");
+        ingest(&test, 1).await;
+        run(&test, &ScriptedSurface::new([payload()]), base()).await;
+        remove(&test, REMOVED_AT).await;
+        if erased {
+            erase(&test).await;
+        } else {
+            let second = remove(&test, datetime!(2026-08-30 12:00 UTC)).await;
+            assert_eq!(second, TombstoneOutcome::Duplicate);
+            // A repeated report of the first removal does not move the time back.
+            remove(&test, REMOVED_AT).await;
+        }
+
+        let between = command_at(2, PERMALINK, "2026-08-29T12:00:00Z", "2026-08-29T12:00:01Z");
+        assert_eq!(
+            process(&test, between).await,
+            Disposition::Reject("rejected_by_handler"),
+            "erased: {erased}"
+        );
+        assert_eq!(listed(&test).await.len(), 0);
+        cleanup(test).await;
+    }
 }
 
 #[tokio::test]

@@ -66,6 +66,17 @@ impl Database {
         .fetch_optional(&mut *transaction)
         .await?;
         if present.is_some() {
+            // The latest removal decides which capture commands are too old.
+            sqlx::query(
+                "update instagram_archive.local_source_removals \
+                 set removed_at = greatest(removed_at, $3) \
+                 where user_ref = $1 and social_source_id = $2",
+            )
+            .bind(user_ref)
+            .bind(social_source_id)
+            .bind(removed_at)
+            .execute(&mut *transaction)
+            .await?;
             transaction.commit().await?;
             return Ok(TombstoneOutcome::Duplicate);
         }
