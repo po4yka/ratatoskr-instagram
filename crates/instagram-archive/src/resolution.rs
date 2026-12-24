@@ -324,14 +324,18 @@ impl Database {
             .upsert_media_projection(&mut transaction, permalink, normalized, resolved_at)
             .await?;
 
-        let capture_has_fact: bool = sqlx::query_scalar(
-            "select exists(select 1 from instagram_archive.outbox \
+        // What the newest fact of this capture says. The media row does not tell it, because
+        // captures of other owners change the same row.
+        let published_state: Option<String> = sqlx::query_scalar(
+            "select payload #>> '{payload,source,upstream_availability}' \
+             from instagram_archive.outbox \
              where aggregate_type = 'capture' and aggregate_id = $1 \
                and subject in ('evt.social.source.captured.v1', \
-                               'evt.social.source.updated.v1'))",
+                               'evt.social.source.updated.v1') \
+             order by position desc limit 1",
         )
         .bind(capture_id)
-        .fetch_one(&mut *transaction)
+        .fetch_optional(&mut *transaction)
         .await
         .map_err(ResolutionError::Persistence)?;
 
@@ -386,9 +390,10 @@ impl Database {
         .await
         .map_err(ResolutionError::Persistence)?;
 
-        let normalized_changed = prior_media_type.as_deref() != Some(normalized.media_type);
-        if !capture_has_fact || normalized_changed {
-            let fact_kind = if capture_has_fact {
+        let changed = prior_media_type.as_deref() != Some(normalized.media_type)
+            || published_state.as_deref() != Some("available");
+        if changed {
+            let fact_kind = if published_state.is_some() {
                 crate::publishing::FactKind::Updated
             } else {
                 crate::publishing::FactKind::Captured

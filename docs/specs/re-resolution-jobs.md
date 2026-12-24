@@ -20,7 +20,7 @@ Which captures can be refreshed after their first resolution, and the limits of 
 
 - A refresh goes through the same surface, limits, checks and append-only storage as the first resolution. The same bad answer gets the same refusal in both. See [public-resolution.md](public-resolution.md).
 - A refresh never uses browser session state, private page data, a hidden API or a looser redirect policy.
-- A post that is still there appends evidence but no second `social.source.updated.v1`. A capture has no text, so a changed title is not a change. A post observed deleted appends one full update.
+- A post that is still there appends evidence but no second `social.source.updated.v1`. A capture has no text, so a changed title is not a change. A post observed deleted appends one full update, and so does a deleted post that is back.
 - A timeout and a malformed, unavailable or too large answer keep the last good content. Only the observed outcome is recorded, and no deletion or unsave is inferred from it.
 
 Tests: `crates/instagram-archive/tests/re_resolution_jobs.rs`, `crates/instagram-archive/tests/resolution.rs`.

@@ -7,13 +7,13 @@ Which source facts the service publishes, what they contain, and how the outbox 
 | Event | Trigger |
 |---|---|
 | `social.source.captured.v1` | A source is preserved for the first time |
-| `social.source.updated.v1` | The content of a published source changed, or the source was observed deleted upstream |
+| `social.source.updated.v1` | The content of a published source changed, or the source was observed deleted upstream, or available again |
 | `social.source.removed.v1` | A user or a retention policy removed the last local holding |
 | `platform.operation.reported.v1` | An operation report. See [public-resolution.md](public-resolution.md) |
 
 - The fact commits in the transaction that writes the state change. If that transaction rolls back, no fact exists.
 - A capture gets exactly one captured fact. A replay, a repeated own-media run and a repeated reconciliation add none.
-- A refresh of a capture that finds the post again publishes nothing. A changed title in the oEmbed answer is not a change of the post.
+- A refresh of a capture that finds the post again publishes nothing, unless the newest fact of the capture said that the post was deleted. Then it publishes an update that says `available`. A changed title in the oEmbed answer is not a change of the post.
 - An update carries the whole current snapshot. A consumer needs no earlier event.
 - A failed resolution publishes no source fact. The one exception is a deletion observed for a source that was already preserved: it publishes an update with `upstream_availability = deleted_upstream`, and the rest of the snapshot stays.
 - Absence from a Data Export publishes nothing. It removes nothing and changes no upstream availability.
