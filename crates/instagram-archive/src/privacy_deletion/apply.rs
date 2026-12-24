@@ -69,7 +69,8 @@ pub(super) async fn apply_target_rows(
             "insert into instagram_archive.local_source_removals \
              (user_ref, social_source_id, capture_id, operation_id, reason, removed_at) \
              values ($1, $2, $3, $4, 'user_requested', $5) \
-             on conflict (user_ref, social_source_id) do nothing",
+             on conflict (user_ref, social_source_id) do update \
+             set removed_at = greatest(local_source_removals.removed_at, excluded.removed_at)",
         )
         .bind(owner)
         .bind(source_identity(owner, &canonical_url))

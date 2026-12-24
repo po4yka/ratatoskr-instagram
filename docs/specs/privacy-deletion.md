@@ -29,6 +29,6 @@ How the service erases one capture or one connected account for its owner, witho
 
 ## Late completions
 
-After a removal guard exists, a Knowledge completion for the same source creates no analysis link and does not make the source live again. A repeated completion adds nothing. A capture that Platform issued after the removal ends the guard. An older one that arrives late is refused.
+After a removal guard exists, a Knowledge completion for the same source creates no analysis link and does not make the source live again. A repeated completion adds nothing. A capture that Platform issued after the removal ends the guard. An older one that arrives late is refused. When the same source is removed more than once, the guard holds the time of the latest removal.
 
 Tests: `crates/instagram-archive/tests/privacy_deletion.rs`, `crates/instagram-archive/tests/publishing/item9.rs`.
