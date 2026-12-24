@@ -256,15 +256,21 @@ async fn a_capture_by_link_ends_as_a_saved_link_without_a_text() {
     let reports = terminal_reports(&test).await;
     assert_eq!(reports.len(), 1);
     assert_eq!(reports[0]["payload"]["status"], "succeeded");
-    let source: Value = sqlx::query_scalar(
-        "select payload #> '{payload,source}' from instagram_archive.outbox \
+    let fact: Value = sqlx::query_scalar(
+        "select payload -> 'payload' from instagram_archive.outbox \
          where subject = 'evt.social.source.captured.v1'",
     )
     .fetch_one(test.database.pool())
     .await
     .expect("one captured fact exists");
+    let source = &fact["source"];
     assert_eq!(source.get("text"), None, "{source}");
     assert_eq!(source["permalink"], PERMALINK);
+    assert_eq!(
+        fact.get("operation_id"),
+        None,
+        "Knowledge has nothing to analyse, so it is not asked to end the operation"
+    );
     let stored: Option<String> = sqlx::query_scalar("select caption from instagram_archive.media")
         .fetch_one(test.database.pool())
         .await
@@ -445,11 +451,12 @@ async fn a_late_operation_on_a_resolved_capture_is_reported_without_a_refetch() 
     assert_eq!(surface.calls(), 1);
     let reports = terminal_reports(&test).await;
     assert_eq!(reports.len(), 2);
-    assert!(
-        reports
-            .iter()
-            .all(|report| report["payload"]["status"] == "succeeded")
-    );
+    for report in reports {
+        assert_eq!(report["payload"]["status"], "succeeded");
+        assert_eq!(report["payload"]["stage"], "capture_preserved");
+    }
+    assert_eq!(fact_count(&test, "social.source.captured.v1").await, 1);
+    assert_eq!(fact_count(&test, "social.source.updated.v1").await, 0);
     cleanup(test).await;
 }
 

@@ -1,4 +1,5 @@
-//! Provider-specific validation for explicit browser capture commands.
+//! Provider-specific validation for explicit capture commands: from the browser extension, or for a
+//! link that the user sent.
 
 use ratatoskr_event_envelope::CommandEnvelope;
 use ratatoskr_identifiers::{ContentDigest, OperationId};
@@ -19,7 +20,7 @@ use crate::publishing::{PublishError, append_operation_report};
 /// Stable inbox identity for Platform's Instagram browser-capture command.
 pub const BROWSER_CAPTURE_CONSUMER: &str = "ratatoskr-instagram-browser-capture";
 
-/// A validated browser capture that can be persisted by the Instagram owner.
+/// A validated capture that can be persisted by the Instagram owner.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BrowserCaptureCommand {
     /// The broker delivery identity used for durable inbox deduplication.
@@ -30,7 +31,7 @@ pub struct BrowserCaptureCommand {
     pub operation_id: Uuid,
     /// The original public Instagram permalink.
     pub original_permalink: String,
-    /// The moment of the explicit browser action.
+    /// The moment of the capture: by the clock of the extension, or of Platform for a sent link.
     pub captured_at: OffsetDateTime,
     /// The stable Platform intent digest, retained only for correlation.
     pub idempotency_key: ContentDigest,
@@ -54,8 +55,8 @@ pub enum CommandCaptureError {
     /// The typed payload named another social owner.
     #[error("the command provider is not Instagram")]
     WrongProvider,
-    /// The command did not carry the closed browser-extension acquisition.
-    #[error("the command acquisition is not browser_extension")]
+    /// The command carried an acquisition that does not belong in it.
+    #[error("the command acquisition is neither browser_extension nor sent_link")]
     WrongAcquisition,
     /// The command did not carry the closed explicit-user-capture authority.
     #[error("the command saved authority is not explicit_user_capture")]
@@ -98,7 +99,7 @@ pub enum BrowserCaptureIngested {
 /// # Errors
 ///
 /// Returns [`CommandCaptureError`] when the subject, envelope, provider, or
-/// closed browser provenance does not belong to this consumer.
+/// provenance does not belong to this consumer.
 pub fn decode_browser_capture_command(
     subject: &str,
     envelope_json: &[u8],
@@ -114,9 +115,11 @@ pub fn decode_browser_capture_command(
     if payload.provider != SocialCaptureProvider::Instagram {
         return Err(CommandCaptureError::WrongProvider);
     }
-    if payload.acquisition != AcquisitionMethod::BrowserExtension {
-        return Err(CommandCaptureError::WrongAcquisition);
-    }
+    let client_source = match payload.acquisition {
+        AcquisitionMethod::BrowserExtension => ClientSource::BrowserExtension,
+        AcquisitionMethod::SentLink => ClientSource::SentLink,
+        _ => return Err(CommandCaptureError::WrongAcquisition),
+    };
     if payload.saved_authority != SavedAuthority::ExplicitUserCapture {
         return Err(CommandCaptureError::WrongSavedAuthority);
     }
@@ -136,7 +139,7 @@ pub fn decode_browser_capture_command(
         original_permalink: payload.original_permalink.as_str().to_owned(),
         captured_at,
         idempotency_key: payload.idempotency_key,
-        client_source: ClientSource::BrowserExtension,
+        client_source,
     })
 }
 

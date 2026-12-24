@@ -64,7 +64,7 @@ It does not run hidden browser login automation, scrape a user's private Saved f
 Every normalized source records acquisition method and saved-state authority:
 
 ```text
-acquisition = OfficialApi | ShareExtension | BrowserExtension | PublicResolution | DataExport | LegacyImport
+acquisition = OfficialApi | ShareExtension | BrowserExtension | SentLink | PublicResolution | DataExport | LegacyImport
 saved_authority = AuthoritativePlatformState | ExplicitUserCapture | ExportObservation | LegacyObservation
 ```
 
@@ -129,8 +129,8 @@ Large export archives, media files, screenshots, raw API/oEmbed payloads, and un
 
 The service requires `RATATOSKR__BUS__URL` and runs durable consumer
 `ratatoskr_instagram_browser_capture` on only
-`cmd.instagram.capture.requested.v1`. It validates the canonical command envelope and closed
-Instagram provenance before writing the owned inbox and capture record. While the broker
+`cmd.instagram.capture.requested.v1`. It accepts a capture of the browser extension and a link that the
+user sent (`sent_link`). It validates the canonical command envelope and closed Instagram provenance before writing the owned inbox and capture record. While the broker
 cannot authenticate, connect, or expose the preprovisioned
 `ratatoskr_instagram_browser_capture` durable on `ratatoskr_commands`, or the preprovisioned
 `ratatoskr_instagram_deletion_acks` durable on `ratatoskr_events`, the process serves its product

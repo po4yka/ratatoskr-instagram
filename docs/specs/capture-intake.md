@@ -36,6 +36,7 @@ A URL that is not such a permalink is refused with one reason, and it creates no
 |---|---|
 | `ios_share_extension`, `android_share_target` | `share_extension` |
 | `browser_extension` | `browser_extension` |
+| `sent_link` | `sent_link` |
 | `telegram` | Refused, because the contract has no method for it |
 
 - The capture also keeps the client source, the canonical URL and the captured time that the user supplied.
@@ -53,7 +54,16 @@ The library function that records an unavailable outcome keeps the attempt truth
 
 [public-resolution.md](public-resolution.md) describes how the resolver reaches these outcomes.
 
-## Browser capture command
+## Capture command
+
+The command is `social.capture.requested.v1` on `cmd.instagram.capture.requested.v1`. Its `acquisition` says how the user sent the post, and the capture keeps it:
+
+| `acquisition` | The user | `captured_at` |
+|---|---|---|
+| `browser_extension` | Captured the open post in the browser extension | By the clock of the extension |
+| `sent_link` | Sent the link itself. The command does not name the channel | By the clock of Platform, when it took the link |
+
+Every other method is rejected.
 
 One transaction does all of this for an accepted command:
 
@@ -66,7 +76,7 @@ One transaction does all of this for an accepted command:
 The other rules are:
 
 - A redelivery adds nothing.
-- A second operation for the same permalink gets its own row on the same capture. If that capture is `unavailable`, it returns to `accepted` with zero resolution attempts.
+- A second operation for the same permalink gets its own row on the same capture, which keeps its first method and time. If the post did not change, the operation still ends as `succeeded` with stage `capture_preserved`, although no fact is published. If that capture is `unavailable`, it returns to `accepted` with zero resolution attempts.
 - A post that the owner removed comes back when they capture its link again. The capture keeps its id, takes the time and the source of the new request, returns to the list and is resolved again, and the next captured fact is a new one. This holds only for a capture that is later than the removal. An older one leaves the post removed, and its operation ends as `failed` with `social.source.unavailable`.
 - A command that names an operation and an owner, but a permalink that the service cannot map, gets one terminal `failed` report with code `social.source.unavailable`, not retryable, in the transaction of its inbox claim. No capture exists, so the report aggregates on the operation.
 - A command that cannot be read or breaks its contract is rejected: the inbox records it and the bus stops delivering it.

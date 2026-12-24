@@ -228,6 +228,7 @@ pub async fn append_own_media_facts(
             envelope_value_at(
                 &SocialSourceCaptured {
                     source: snapshot,
+                    operation_id: None,
                     extensions: Extensions::default(),
                 },
                 &source_uuid,
@@ -238,6 +239,7 @@ pub async fn append_own_media_facts(
             envelope_value_at(
                 &SocialSourceUpdated {
                     source: snapshot,
+                    operation_id: None,
                     extensions: Extensions::default(),
                 },
                 &source_uuid,
@@ -332,6 +334,7 @@ pub async fn append_fact(
         envelope_value(
             &SocialSourceCaptured {
                 source: snapshot,
+                operation_id: None,
                 extensions: Extensions::default(),
             },
             &source_uuid,
@@ -341,6 +344,7 @@ pub async fn append_fact(
         envelope_value(
             &SocialSourceUpdated {
                 source: snapshot,
+                operation_id: None,
                 extensions: Extensions::default(),
             },
             &source_uuid,
@@ -618,6 +622,7 @@ fn acquisition_from_token(
         "official_api" => AcquisitionMethod::OfficialApi,
         "share_extension" => AcquisitionMethod::ShareExtension,
         "browser_extension" => AcquisitionMethod::BrowserExtension,
+        "sent_link" => AcquisitionMethod::SentLink,
         "public_resolution" => AcquisitionMethod::PublicResolution,
         "data_export" => AcquisitionMethod::DataExport,
         "legacy_import" => AcquisitionMethod::LegacyImport,

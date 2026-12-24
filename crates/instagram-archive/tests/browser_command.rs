@@ -6,6 +6,8 @@ use ratatoskr_instagram_archive::{
 };
 use ratatoskr_service_runtime::{Disposition, InboxProcessor, Incoming, Processor as _};
 use serde_json::json;
+use time::OffsetDateTime;
+use time::macros::datetime;
 
 const COMMAND_ID: &str = "01991000-0000-7000-8000-000000000001";
 const OPERATION_ID: &str = "01991000-0000-7000-8000-000000000002";
@@ -101,6 +103,76 @@ fn instagram_command_retains_closed_browser_provenance() {
         "https://www.instagram.com/p/Capture123/"
     );
     assert_eq!(command.client_source.wire_value(), "browser_extension");
+}
+
+/// The command with another acquisition method.
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed JSON fixture is authored in this test and failure is a test setup error"
+)]
+fn command_with_acquisition(acquisition: &str) -> Vec<u8> {
+    String::from_utf8(instagram_command(
+        "instagram",
+        "https://www.instagram.com/p/Capture123/",
+    ))
+    .expect("the fixture is text")
+    .replace("browser_extension", acquisition)
+    .into_bytes()
+}
+
+#[tokio::test]
+async fn a_sent_link_is_a_capture_that_keeps_its_method() {
+    let test = TestDatabase::create()
+        .await
+        .expect("a disposable Instagram archive database");
+    let command = command_with_acquisition("sent_link");
+    assert_eq!(deliver(&test, &command).await, Disposition::Done);
+    let stored: (String, String, OffsetDateTime) = sqlx::query_as(
+        "select acquisition_method, saved_authority, captured_at from instagram_archive.captures",
+    )
+    .fetch_one(test.database.pool())
+    .await
+    .expect("one capture exists");
+    assert_eq!(
+        stored,
+        (
+            "sent_link".to_owned(),
+            "explicit_user_capture".to_owned(),
+            datetime!(2026-08-27 11:59 UTC)
+        )
+    );
+    test.cleanup()
+        .await
+        .expect("the disposable database is removed");
+}
+
+#[tokio::test]
+async fn every_other_acquisition_method_is_rejected() {
+    let test = TestDatabase::create()
+        .await
+        .expect("a disposable Instagram archive database");
+    for method in [
+        "official_api",
+        "share_extension",
+        "public_resolution",
+        "data_export",
+        "legacy_import",
+        "carrier_pigeon",
+    ] {
+        decode_browser_capture_command(
+            "cmd.instagram.capture.requested.v1",
+            &command_with_acquisition(method),
+        )
+        .expect_err(method);
+    }
+    assert_eq!(
+        deliver(&test, &command_with_acquisition("carrier_pigeon")).await,
+        Disposition::Reject("rejected_by_handler")
+    );
+    assert_eq!(report_rows(&test).await.len(), 0);
+    test.cleanup()
+        .await
+        .expect("the disposable database is removed");
 }
 
 #[test]

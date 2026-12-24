@@ -256,10 +256,11 @@ const INSERT_CAPTURE: &str = "insert into instagram_archive.captures \
       client_source, status, captured_at) \
      values ($1, $2, $3, $4, $5, $6, $7, now())";
 
-const ACQUISITIONS: [&str; 5] = [
+const ACQUISITIONS: [&str; 6] = [
     "official_api",
     "share_extension",
     "browser_extension",
+    "sent_link",
     "data_export",
     "legacy_import",
 ];
