@@ -25,7 +25,7 @@ How an owner uploads an Instagram Data Export archive, how the service inspects 
 
 ## Run status
 
-`GET /v1/data-exports/{run_id}` returns the state and the report to the owner. An unknown run and a run of another owner both get the same `404` `data_export_not_found`, with no count, identifier, URL, warning or digest. Answers carry `Cache-Control: no-store`.
+`GET /v1/data-exports/{run_id}` returns the state and the report to the owner. [read-routes.md](read-routes.md) describes the routes that Edge proxies for a user. An unknown run and a run of another owner both get the same `404` `data_export_not_found`, with no count, identifier, URL, warning or digest. Answers carry `Cache-Control: no-store`.
 
 ## States
 
@@ -76,6 +76,7 @@ The service reads the ZIP metadata before any parser sees an entry. It refuses:
 - A record matches existing media by provider identity or by canonical permalink. If the two point at different media, the record stays separate as a conflict. The media table is shared, so the match is not limited to the media of the owner. The published fact and the report belong to the owner only.
 - Reconciling the same run again adds no record, raw record, relation, report or source fact.
 - A record that came from a stronger source keeps its acquisition method and its authority.
+- Each record that publishes a fact is also listed by the read routes. The first run that names a post sets its author and its time there, and a later run changes neither. [read-routes.md](read-routes.md) describes the routes.
 - Absence from an export changes nothing. A capture, a source or a relation that the export lacks stays as it is, and no tombstone, unsave, deletion, unavailable or removal fact is written.
 
 ## Completeness report

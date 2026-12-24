@@ -50,6 +50,7 @@ Six capabilities exist for each account: `account_identity_read`, `own_media_rea
   3. Without a granted `instagram_business_basic`, the rest is `unavailable` with the observed reason: `permission_declined`, `permission_expired`, `permission_absent` or `permission_unknown`.
   4. A business or creator account with that permission has `account_identity_read` and `own_media_read` (`granted`).
   5. A write capability also needs its own permission (otherwise `missing_permission`, or the declined, expired or unknown reason) and the write consent (otherwise `write_consent_required`). The service never records a write consent today, so no write capability is available.
+- `Supported` speaks of the code. The product offers `ExplicitCapture`, `PublicResolution` and `DataExport`, and does not offer `OwnAccountSync`.
 - `OwnAccountSync` being supported does not authorize work for an account. The account needs its own current `own_media_read`.
 
 Tests: `crates/instagram-archive/tests/capability.rs`, `crates/instagram-archive/tests/account_capabilities.rs`.

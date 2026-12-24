@@ -400,6 +400,17 @@ async fn deleting_final_capture_commits_complete_erasure_audit_blob_work_and_one
     .await
     .expect("private note stores");
     sqlx::query(
+        "insert into instagram_archive.library_posts \
+         (source_id, user_ref, capture_id, canonical_url, collected_at) \
+         values ($1, $2, $3, 'https://www.instagram.com/p/FINAL001/', now())",
+    )
+    .bind(uuid::Uuid::now_v7())
+    .bind(owner)
+    .bind(capture_id)
+    .execute(pool)
+    .await
+    .expect("library post stores");
+    sqlx::query(
         "insert into instagram_archive.capture_analysis_links \
          (capture_id, content_digest, completed_at) values ($1, $2, now())",
     )

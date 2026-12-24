@@ -1,6 +1,6 @@
 # Own-media sync
 
-How the service reads the media catalogue of a connected account through the official API. The scheduler is disabled by default and needs the OAuth lane. The results reach Knowledge as source facts.
+How the service reads the media catalogue of a connected account through the official API. The product does not offer it: the scheduler is disabled by default and needs the OAuth lane. The results reach Knowledge as source facts.
 
 ## Before any request
 

@@ -611,6 +611,9 @@ create table instagram_archive.import_runs (
     parser_id         text,
     records_processed bigint      not null default 0,
     warning_count     bigint      not null default 0,
+    post_count        bigint      not null default 0,
+    unknown_record_count  bigint not null default 0,
+    unknown_section_count bigint not null default 0,
     failure_class     text,
     received_at       timestamptz not null,
     updated_at        timestamptz not null,
@@ -623,7 +626,8 @@ create table instagram_archive.import_runs (
     constraint import_runs_state_check
         check (state in ('received', 'inspected', 'parsed', 'reconciled', 'failed')),
     constraint import_runs_counters_check
-        check (records_processed >= 0 and warning_count >= 0),
+        check (records_processed >= 0 and warning_count >= 0 and post_count >= 0
+               and unknown_record_count >= 0 and unknown_section_count >= 0),
     constraint import_runs_failure_check check (
         (state = 'failed' and failure_class is not null and finished_at is not null)
         or (state <> 'failed' and failure_class is null)
@@ -639,6 +643,10 @@ comment on table instagram_archive.import_runs is
 create index import_runs_worker_state_idx
     on instagram_archive.import_runs (state, updated_at)
     where state not in ('reconciled', 'failed');
+
+-- The list of data exports of one owner, newest first.
+create index import_runs_owner_idx
+    on instagram_archive.import_runs (user_ref, received_at desc, run_id desc);
 
 -- Ordered evidence for every accepted compare-and-swap transition. No archive content or path is
 -- copied into this operational history.
@@ -736,6 +744,37 @@ comment on table instagram_archive.export_completeness_reports is
     'Exact sorted overlap and gap sets. It reports evidence differences and never silently fills or deletes records.';
 
 -- ---------------------------------------------------------------------------------------------
+-- library_posts
+-- ---------------------------------------------------------------------------------------------
+--
+-- One row for each source that an owner captured or imported, written in the transaction that
+-- accepts the capture or reconciles the import. (collected_at, source_id) is the page key of the
+-- read routes and never changes, so a walk meets a row once while an import writes.
+
+create table instagram_archive.library_posts (
+    source_id     uuid        primary key,
+    user_ref      uuid        not null,
+    capture_id    uuid,
+    import_run_id uuid,
+    canonical_url text        not null,
+    author        text,
+    collected_at  timestamptz not null,
+    constraint library_posts_capture_id_key unique (capture_id),
+    constraint library_posts_capture_id_fkey foreign key (capture_id)
+        references instagram_archive.captures (capture_id),
+    constraint library_posts_import_run_id_fkey foreign key (import_run_id)
+        references instagram_archive.import_runs (run_id),
+    constraint library_posts_origin_check check (num_nonnulls(capture_id, import_run_id) = 1)
+);
+
+comment on table instagram_archive.library_posts is
+    'The captured and imported posts of one owner, as the read routes list them. source_id is the '
+    'social_source_id of the published facts. import_run_id is the first export that named the post.';
+
+create index library_posts_owner_idx
+    on instagram_archive.library_posts (user_ref, collected_at desc, source_id desc);
+
+-- ---------------------------------------------------------------------------------------------
 -- availability_observations
 -- ---------------------------------------------------------------------------------------------
 
@@ -761,6 +800,11 @@ create table instagram_archive.availability_observations (
 
 comment on table instagram_archive.availability_observations is
     'Upstream availability over time. Absence of a newer observation never implies deletion.';
+
+-- The newest observation of one capture.
+create index availability_observations_capture_idx
+    on instagram_archive.availability_observations
+       (capture_id, observed_at desc, observation_id desc);
 
 -- ---------------------------------------------------------------------------------------------
 -- outbox_events

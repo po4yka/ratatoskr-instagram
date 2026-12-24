@@ -7,6 +7,8 @@ still binds the change that adds the behaviour.
 
 ## Official account and OAuth
 
+The product does not offer this lane. The rules bind the code that exists.
+
 - Implement only what the supported API and the granted scopes allow: professional account identity,
   the account's own media catalog and metadata, and captions or comments where they are authorized.
   Publishing and messaging need separate permissions and a reviewed product scope.

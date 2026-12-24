@@ -22,6 +22,7 @@ How the service erases one capture or one connected account for its owner, witho
 - For a capture, another capture of the same source by the same owner suppresses the fact. For the media of a connection, any capture that uses it suppresses the fact and keeps its provenance.
 - Planned: a remaining own-media or Data Export holding suppresses the fact too. Today the fact is written although such a holding remains.
 - After the deletion of a capture, the media and its evidence stay when another capture uses them, when they belong to a connected account, or when the media came from a Data Export. After the deletion of a connection, only a capture keeps them.
+- The capture leaves the read routes in the same transaction. A post that a data export named stays, because it is a source of its own.
 - An earlier outbox row of the erased record is deleted too, except a removal that is not acknowledged yet.
 - The fact holds no URL, caption, note, raw body, credential or private path. It never involves another owner.
 - A completed operation proves that the removal is recorded, not that Knowledge consumed it. [removal-acknowledgement.md](removal-acknowledgement.md) covers that part.

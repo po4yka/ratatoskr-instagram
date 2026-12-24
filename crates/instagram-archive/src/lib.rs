@@ -37,6 +37,8 @@ pub mod data_export_reprocessing;
 pub mod database;
 /// The shared `reqwest` client builder and its TLS crypto provider.
 mod http_client;
+/// The captured and imported posts of one owner, and the data exports, as pages to read.
+pub mod library;
 /// Provider-media retention policy, verified archival, and blob cleanup.
 pub mod media_retention;
 /// Owner-bound OAuth begin and callback completion.

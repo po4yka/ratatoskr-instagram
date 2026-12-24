@@ -496,12 +496,12 @@ impl DataExportStore {
             .and_then(|count| count.checked_add(parsed.warnings.len()))
             .and_then(|count| i64::try_from(count).ok())
             .ok_or(ParserError::InvalidJson)?;
-        let warning_count =
-            i64::try_from(parsed.warnings.len()).map_err(|_| ParserError::InvalidJson)?;
+        let warning_count = stored_count(parsed.warnings.len())?;
         let updated = sqlx::query(
             "update instagram_archive.import_runs
              set state = 'parsed', detected_layout = $2, parser_id = $3,
-                 records_processed = $4, warning_count = $5, updated_at = $6
+                 records_processed = $4, warning_count = $5, updated_at = $6,
+                 post_count = $7, unknown_record_count = $8, unknown_section_count = $9
              where run_id = $1 and state = 'inspected'",
         )
         .bind(run_id)
@@ -510,6 +510,9 @@ impl DataExportStore {
         .bind(records_processed)
         .bind(warning_count)
         .bind(processed_at)
+        .bind(stored_count(parsed.records.len())?)
+        .bind(stored_count(parsed.unknown_records.len())?)
+        .bind(stored_count(parsed.unknown_entries.len())?)
         .execute(&mut *transaction)
         .await
         .map_err(PersistenceError::Query)
@@ -769,6 +772,10 @@ async fn insert_staged_record(
     .map_err(PersistenceError::Query)
     .map_err(ReceiptError::from)?;
     Ok(())
+}
+
+fn stored_count(count: usize) -> Result<i64, ParserError> {
+    i64::try_from(count).map_err(|_| ParserError::InvalidJson)
 }
 
 fn json_byte_size(value: &serde_json::Value) -> Result<i64, ParserError> {

@@ -81,6 +81,7 @@ pub(super) async fn apply_target_rows(
         .map_err(PersistenceError::Query)?;
     }
     for statement in [
+        "delete from instagram_archive.library_posts where capture_id = $1",
         "delete from instagram_archive.capture_analysis_links where capture_id = $1",
         "delete from instagram_archive.capture_notes where capture_id = $1",
         "delete from instagram_archive.capture_operations where capture_id = $1",

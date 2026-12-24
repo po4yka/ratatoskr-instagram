@@ -159,6 +159,7 @@ pub fn product_router_with_runtimes(
     official: Option<OfficialAccountRuntime>,
     data_export: Option<DataExportRuntime>,
 ) -> Router {
+    let read_routes = crate::read_api::router(database.clone());
     let state = Arc::new(ProductState {
         database,
         official: official.map(Arc::new),
@@ -186,6 +187,7 @@ pub fn product_router_with_runtimes(
             post(account_revoke),
         )
         .with_state(state)
+        .merge(read_routes)
 }
 
 async fn data_export_intake(State(state): State<Arc<ProductState>>, request: Request) -> Response {

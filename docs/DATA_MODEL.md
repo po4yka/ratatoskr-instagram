@@ -21,6 +21,8 @@
   `authoritative_platform_state`; media rows distinguish reference-only, stored, expired, and
   deletion-pending state with content hash, byte length, and retention deadline where applicable.
 - `captures`, canonical URLs, acquisition, saved authority, captured time, notes/collection references.
+- `library_posts` lists each captured or imported source of an owner once, under its
+  `social_source_id`, with the immutable time that orders the read routes.
 - resolved posts/reels, authors, media, relations, upstream status, resolution attempts.
 - `export_snapshots` owns immutable owner/digest receipts and the archive BlobRef;
   `import_runs` plus `import_run_transitions` enforce `received -> inspected -> parsed -> reconciled`

@@ -8,13 +8,15 @@ The loopback product listener implements:
 - `POST /v1/accounts/instagram/oauth/complete` with `user_ref` and a one-time Platform `relay_id`;
 - `POST /v1/accounts/instagram/{account_id}/refresh` and `/revoke` with `user_ref`;
 - `GET /v1/accounts/instagram/{account_id}/capabilities?user_ref=...`;
-- the existing `POST /v1/captures` explicit-capture intake.
+- `POST /v1/captures`, the explicit-capture intake;
 - `POST /v1/data-exports` with exact `application/zip` and an owner-bound bearer credential;
-- `GET /v1/data-exports/{run_id}` with the same owner credential.
+- `GET /v1/data-exports/{run_id}` with the same owner credential;
+- the read routes under `/v1/instagram`, for the user that Edge names in `x-ratatoskr-user-id`
+  ([`read-routes`](specs/read-routes.md)). Edge proxies only this prefix.
 
-These are internal loopback commands, not a public callback surface. Authorization codes, OAuth
+All but the read routes are internal loopback commands, not a public callback surface. Authorization codes, OAuth
 state, and tokens are never accepted in command bodies. Own-media sync is a service-local scheduled
-operation with no HTTP command. Data Export receipt returns `202` for a new immutable run and `200`
+operation with no HTTP command. The product offers neither the account commands nor the sync. Data Export receipt returns `202` for a new immutable run and `200`
 for an exact same-owner replay; status/report responses are `Cache-Control: no-store`, and unknown
 or other-owner run ids both return the same typed `404`.
 
@@ -27,7 +29,7 @@ and disabled by default.
 
 ## Outbound
 
-The official-account adapter calls Meta's fixed Instagram Login HTTPS endpoints and claims the
+The official-account adapter, which the product does not offer, calls Meta's fixed Instagram Login HTTPS endpoints and claims the
 audience-bound callback relay from Platform. Provider credentials remain local. The own-media
 adapter calls only the connected account's versioned `/media` edge with a bearer header, fixed
 non-ephemeral fields, and an optional opaque continuation. Accepted completions append normalized

@@ -6,7 +6,7 @@ How the `ratatoskr-instagram` process takes its configuration, starts, reports i
 
 - All configuration comes from environment variables with the prefix `RATATOSKR__`, where `__` separates the levels.
 - The bus URL, the token path of public resolution and, for the process itself, the database URL are required. Every other key has a default, or is required only when its lane is enabled.
-- The admin listener defaults to `127.0.0.1:9082` and the product listener to `127.0.0.1:9083`. Both must be loopback addresses.
+- The admin listener defaults to `127.0.0.1:9082` and the product listener to `127.0.0.1:8095`. Both must be loopback addresses.
 - An unknown key under the prefix is an error that names the key. It is never ignored.
 - An invalid configuration stops the start. One report on stderr lists every violation at once, before any log pipeline exists, and shows none of the supplied values.
 - `check-config` checks the configuration, including the token file, and opens no listener. It exits with 0 or 78.

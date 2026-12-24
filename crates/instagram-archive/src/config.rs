@@ -760,7 +760,7 @@ impl Default for Config {
                 listen_address: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9082),
             },
             api: ApiConfig {
-                listen_address: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9083),
+                listen_address: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8095),
             },
             storage: StorageConfig { database_url: None },
             telemetry: TelemetryConfig {
