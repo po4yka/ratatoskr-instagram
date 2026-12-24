@@ -272,7 +272,14 @@ async fn posts_come_newest_first_with_their_own_provenance() {
         json!({"method": "data_export", "saved_authority": "export_observation",
                "data_export_id": run_id})
     );
-    assert_eq!(items[3]["excerpt"], "A <b>caption</b> & more");
+    for item in items {
+        assert_eq!(
+            item.get("excerpt"),
+            Some(&Value::Null),
+            "no post has a text"
+        );
+    }
+    assert!(!page.to_string().contains("caption"));
     assert_eq!(
         items[3]["media"],
         json!([{"type": "reel", "archived": false}])
@@ -324,33 +331,10 @@ async fn the_source_id_of_a_post_is_the_one_its_facts_carry() {
     for source_id in &listed {
         let (status, post) = get_as(database, OWNER, &format!("/posts/{source_id}")).await;
         assert_eq!(status, StatusCode::OK, "{post}");
-        let expected = if post["acquisition"]["method"] == "data_export" {
-            Value::Null
-        } else {
-            json!("captured text")
-        };
-        assert_eq!(post["text"], expected, "an import borrows no captured text");
+        assert_eq!(post.get("text"), Some(&Value::Null), "no post has a text");
     }
 
     drop(importer);
-    test.cleanup().await.expect("cleanup must drop");
-}
-
-#[tokio::test]
-async fn a_long_text_is_cut_in_the_list_and_whole_in_the_post() {
-    let test = TestDatabase::create().await.expect("a fresh test database");
-    let caption = "ж".repeat(1_000);
-    let id = capture(&test.database, OWNER, "p/Long1", 0).await;
-    resolve(&test.database, id, payload(&caption)).await;
-
-    let (_, page) = get_as(&test.database, OWNER, "/posts").await;
-    let excerpt = page["items"][0]["excerpt"].as_str().expect("an excerpt");
-    assert_eq!(excerpt.chars().count(), 280);
-    let source_id = page["items"][0]["source_id"].as_str().expect("an id");
-    let (_, post) = get_as(&test.database, OWNER, &format!("/posts/{source_id}")).await;
-    assert_eq!(post["text"], caption);
-    assert!(post.get("excerpt").is_none());
-
     test.cleanup().await.expect("cleanup must drop");
 }
 

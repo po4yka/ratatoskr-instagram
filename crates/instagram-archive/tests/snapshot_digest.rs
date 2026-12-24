@@ -26,13 +26,12 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 const REEL_FIXTURE: &str = include_str!("fixtures/oembed/reel_public.json");
-const REEL_FIXTURE_UPDATED: &str = include_str!("fixtures/oembed/reel_public_updated.json");
 const REEL_PERMALINK: &str = "https://www.instagram.com/reel/Csynthetic1/";
 
 /// The golden preimage of the digest of the captured fixture: the canonical JSON of what the
 /// snapshot states, pinned byte for byte so a change to the rendering fails here instead of
 /// silently re-keying every analysis.
-const GOLDEN_PREIMAGE: &str = "{\n  \"domain\": \"instagram.snapshot-content\",\n  \"permalink\": \"https://www.instagram.com/reel/Csynthetic1/\",\n  \"external_post_id\": \"Csynthetic1\",\n  \"caption\": \"A public reel about composition\",\n  \"upstream\": \"available\",\n  \"media\": []\n}\n";
+const GOLDEN_PREIMAGE: &str = "{\n  \"domain\": \"instagram.snapshot-content\",\n  \"permalink\": \"https://www.instagram.com/reel/Csynthetic1/\",\n  \"external_post_id\": \"Csynthetic1\",\n  \"caption\": null,\n  \"upstream\": \"available\",\n  \"media\": []\n}\n";
 
 /// A surface that answers one scripted outcome.
 #[derive(Debug)]
@@ -255,46 +254,6 @@ async fn the_preimage_bytes_are_fixed() {
 }
 
 #[tokio::test]
-async fn a_changed_caption_is_a_later_and_different_updated_fact() {
-    let test = TestDatabase::create().await.expect("a fresh test database");
-    let capture_id = captured_post(&test, Uuid::now_v7()).await;
-    resolve(
-        &test,
-        capture_id,
-        &Answer::payload(REEL_FIXTURE_UPDATED),
-        after_epoch(90),
-    )
-    .await;
-
-    let published = facts(&test, capture_id).await;
-    assert_eq!(published.len(), 2, "one captured and one updated fact");
-    assert_eq!(published[0].event_type, "social.source.captured.v1");
-    assert_eq!(published[1].event_type, "social.source.updated.v1");
-    assert_ne!(
-        published[0].source.content_digest, published[1].source.content_digest,
-        "the edited caption is a different digest"
-    );
-    assert_eq!(
-        published[0].source.captured_at.to_wire(),
-        "1970-01-01T00:00:00Z",
-        "a captured fact keeps the capture's own time"
-    );
-    let (resolved_at,): (OffsetDateTime,) = sqlx::query_as(
-        "select resolved_at from instagram_archive.media_revisions order by resolved_at desc limit 1",
-    )
-    .fetch_one(test.database.pool())
-    .await
-    .expect("the newest revision");
-    assert_eq!(resolved_at, after_epoch(90));
-    assert_eq!(
-        published[1].source.captured_at.to_wire(),
-        "1970-01-01T00:01:30Z",
-        "an updated fact is observed when the new revision was resolved"
-    );
-    test.cleanup().await.expect("cleanup");
-}
-
-#[tokio::test]
 async fn an_unchanged_re_resolution_publishes_nothing() {
     let test = TestDatabase::create().await.expect("a fresh test database");
     let capture_id = captured_post(&test, Uuid::now_v7()).await;
@@ -312,16 +271,9 @@ async fn an_unchanged_re_resolution_publishes_nothing() {
 }
 
 #[tokio::test]
-async fn a_deletion_observed_upstream_is_a_third_digest_and_later() {
+async fn a_deletion_observed_upstream_is_a_later_and_different_updated_fact() {
     let test = TestDatabase::create().await.expect("a fresh test database");
     let capture_id = captured_post(&test, Uuid::now_v7()).await;
-    resolve(
-        &test,
-        capture_id,
-        &Answer::payload(REEL_FIXTURE_UPDATED),
-        after_epoch(90),
-    )
-    .await;
     resolve(
         &test,
         capture_id,
@@ -331,8 +283,8 @@ async fn a_deletion_observed_upstream_is_a_third_digest_and_later() {
     .await;
 
     let published = facts(&test, capture_id).await;
-    assert_eq!(published.len(), 3, "captured, edited, deleted upstream");
-    let deleted = &published[2];
+    assert_eq!(published.len(), 2, "captured, then deleted upstream");
+    let deleted = &published[1];
     assert_eq!(deleted.event_type, "social.source.updated.v1");
     assert_eq!(
         deleted.source.upstream_availability,
@@ -342,9 +294,10 @@ async fn a_deletion_observed_upstream_is_a_third_digest_and_later() {
         deleted.source.content_digest,
         published[0].source.content_digest
     );
-    assert_ne!(
-        deleted.source.content_digest,
-        published[1].source.content_digest
+    assert_eq!(
+        published[0].source.captured_at.to_wire(),
+        "1970-01-01T00:00:00Z",
+        "a captured fact keeps the capture's own time"
     );
     assert_eq!(
         deleted.source.captured_at.to_wire(),
@@ -361,7 +314,7 @@ async fn the_updated_fact_validates_as_the_contract() {
     resolve(
         &test,
         capture_id,
-        &Answer::payload(REEL_FIXTURE_UPDATED),
+        &Answer::new(SurfaceOutcome::Deleted),
         after_epoch(90),
     )
     .await;
@@ -385,7 +338,7 @@ async fn a_stale_completion_does_not_link_and_the_new_digest_does() {
     resolve(
         &test,
         capture_id,
-        &Answer::payload(REEL_FIXTURE_UPDATED),
+        &Answer::new(SurfaceOutcome::Deleted),
         after_epoch(90),
     )
     .await;

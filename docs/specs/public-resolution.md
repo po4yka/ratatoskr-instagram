@@ -1,6 +1,6 @@
 # Public resolution
 
-How the service turns a captured permalink into stored content through Meta's public oEmbed endpoint, and how each Platform operation gets its final report.
+How the service asks Meta's public oEmbed endpoint about a captured permalink, and how each Platform operation gets its final report.
 
 ## The surface
 
@@ -28,7 +28,7 @@ One pure function maps the answer to an outcome:
 
 - The raw body is stored byte for byte before normalization. The row has the kind `oembed_response`, a content hash, a size and an observation time.
 - Each success appends exactly one revision with the parser version `instagram.oembed.v1`. Nothing updates or deletes an older revision. All of them stay readable in order, and the media row points at the newest.
-- Normalization is deterministic: the same payload always gives the same values. The record takes only the media type that the permalink kind implies and the title as the caption.
+- Normalization is deterministic: the same payload always gives the same values. The record takes only the media type that the permalink kind implies.
 
 | Permalink | Media type |
 |---|---|
@@ -36,7 +36,9 @@ One pure function maps the answer to an outcome:
 | `/reel/` | `reel` |
 | `/tv/` | `video` |
 
-- Every other field, such as the author, the dimensions, a thumbnail or the embed markup, stays only in the raw revision. The service never guesses a column from it.
+- The answer of the endpoint serves one purpose: it shows whether the post is available. Every field of it, such as the title, the author, the dimensions, a thumbnail or the embed markup, stays only in the raw revision. The service never guesses a column from it.
+- A capture has no text. Meta allows the oEmbed answer only for showing the post, so neither the title nor the embed markup becomes a text of the archive or of a fact. The fact has no `text`, never an empty one.
+- A capture is therefore a saved link. Its operation ends with the success report of this service, and the user gets the permalink, the time of the capture and the availability. The read routes mark it with `"text": null`.
 - The media row records acquisition `public_resolution`, authority `explicit_user_capture` and the collapsed upstream status. A public answer proves nothing about the native Saved list.
 - The capture links to the media row and becomes `resolved`. Its captured time, note and canonical URL do not change.
 

@@ -67,6 +67,7 @@ The other rules are:
 
 - A redelivery adds nothing.
 - A second operation for the same permalink gets its own row on the same capture. If that capture is `unavailable`, it returns to `accepted` with zero resolution attempts.
+- A post that the owner removed comes back when they capture its link again. The capture keeps its id, takes the time and the source of the new request, returns to the list and is resolved again, and the next captured fact is a new one. This holds only for a capture that is later than the removal. An older one leaves the post removed, and its operation ends as `failed` with `social.source.unavailable`.
 - A command that names an operation and an owner, but a permalink that the service cannot map, gets one terminal `failed` report with code `social.source.unavailable`, not retryable, in the transaction of its inbox claim. No capture exists, so the report aggregates on the operation.
 - A command that cannot be read or breaks its contract is rejected: the inbox records it and the bus stops delivering it.
 - The counters `instagram_capture_accepted_total`, `instagram_capture_deduplicated_total` and `instagram_capture_rejected_total` count the commands by what they did.

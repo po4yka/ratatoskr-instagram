@@ -1,6 +1,6 @@
 # Ratatoskr Instagram
 
-`ratatoskr-instagram` is the Instagram account and capture bounded context for Ratatoskr. The product offers two things: capture of a public post or reel by its link, resolved through public oEmbed, and import of an Instagram Data Export. The code also holds a connection to an official account and a sync of its own media. The product does not offer them, and both are disabled by default.
+`ratatoskr-instagram` is the Instagram account and capture bounded context for Ratatoskr. The product offers two things: capture of a public post or reel by its link, resolved through public oEmbed, and import of an Instagram Data Export. The code also holds a connection to an official account and a sync of its own media. The product does not offer them, and both are disabled by default. No route of Platform leads to the upload of a Data Export yet, so a user cannot import one today.
 
 > **Status:** implementation plan items 1–9 are complete. Media-byte retention, blob cleanup, privacy deletion and recent-capture re-resolution are tested library capabilities that the service does not start yet; their configuration sections, and parser reprocessing mutation through the operator CLI, are disabled by default and require finite reviewed budgets. Data Export accepts owner-authenticated ZIP uploads, preserves the exact archive through a BlobRef, advances a durable bounded import worker, and returns an owner-scoped completeness report. Its first parser and reprocessing reports are proved against synthetic/redacted fixtures only; compatibility with a real owner export is not yet verified.
 
@@ -202,10 +202,10 @@ A capture enters only as the command `social.capture.requested.v1` that Platform
 [Browser command consumer](#browser-command-consumer)). There is no HTTP route for it. Instagram:
 
 1. validates and canonicalizes the supported URL shape into one stable permalink (`https://www.instagram.com/{p|reel|tv}/{shortcode}/`);
-2. deduplicates on `(user_ref, canonical_url)`: a repeated delivery of the same share reuses the original capture untouched, whatever the new timestamp or idempotency key;
+2. deduplicates on `(user_ref, canonical_url)`: a repeated delivery of the same share reuses the original capture untouched, whatever the new timestamp or idempotency key. Only a post that the owner removed comes back as a new capture;
 3. stores the capture with provenance fixed at `explicit_user_capture` and the acquisition method implied by the client source; the platform `Idempotency-Key` is kept for correlation only;
 4. when public resolution fails, appends an availability observation and marks the capture `unavailable`, preserving the URL, save time, and note truthfully instead of fabricating content;
-5. publishes `social.source.captured.v1` at first preservation and `social.source.updated.v1` when the stored normalized record changes. The `content_digest` of a fact is the SHA-256 of the canonical JSON of what the snapshot states (domain `instagram.snapshot-content`, permalink, shortcode, caption, upstream availability, media), so a changed caption or a post deleted upstream is a new digest and Knowledge analyses it; an updated fact carries the instant the change was observed as `captured_at`, and a captured fact carries the capture time (XR-021 CONTRACTS.md R5-09);
+5. publishes `social.source.captured.v1` at first preservation and `social.source.updated.v1` when the stored normalized record changes. The `content_digest` of a fact is the SHA-256 of the canonical JSON of what the snapshot states (domain `instagram.snapshot-content`, permalink, shortcode, text, upstream availability, media), so a post deleted upstream is a new digest. A capture is a saved link: it has no text, because Meta allows the oEmbed answer only for showing the post; an updated fact carries the instant the change was observed as `captured_at`, and a captured fact carries the capture time (XR-021 CONTRACTS.md R5-09);
 6. provides those preserved facts as Knowledge's analysis request flow, records its typed completion linkage locally, and publishes `social.source.removed.v1` if the local capture is tombstoned.
 
 Step 4's resolver exists as of plan item 4: a successful answer stores the raw payload as an immutable parser-versioned revision, normalizes it deterministically into `media`, links the capture, and appends an `available` observation; a failed answer records its kind verbatim. The fallback record shape both paths write is tested today.
@@ -218,7 +218,7 @@ The normalized representation may contain:
 - provider external ID when available;
 - canonical URL;
 - profile/author identity and display name;
-- caption or public text;
+- the text, only for own media through the official API;
 - publication timestamp;
 - media type and dimensions;
 - thumbnail and media references where storage is permitted;
@@ -463,6 +463,6 @@ The host runs one PostgreSQL database, `ratatoskr`, and every service connects t
 
 ## Project status
 
-Offered: capture by link and Data Export import. Not offered: the official account connection and the own-media sync, which stay in code, disabled by default.
+Offered: capture by link. Data Export import is built, but no route of Platform leads to the upload yet. Not offered: the official account connection and the own-media sync, which stay in code, disabled by default.
 
 The process foundation, explicit capture, public resolution, SocialSource outbox, official account connection/capability lifecycle, supported own-media synchronization, synthetic-fixture-backed Data Export intake, and the item-9 lifecycle controls are implemented and gated locally. The service binary runs the browser-command consumer, the outbox relay, the deletion-acknowledgement consumer and the capture resolver, and optionally the OAuth runtime, the own-media scheduler and the Data Export worker. Nothing in it starts media retention, blob deletion, privacy deletion, scheduled re-resolution or Knowledge completion linkage yet. Real-export parser compatibility, live provider validation, legacy monolith cutover, and separately approved provider writes remain future work. `DEVELOPMENT.md` records the exact local and CI gate commands.

@@ -290,7 +290,7 @@ async fn unavailable_outcome_emits_nothing() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn changed_revision_emits_updated_fact() {
+async fn a_changed_title_is_no_change_of_the_post() {
     let test = TestDatabase::create().await.expect("a fresh test database");
     let capture_id = submitted_capture(
         &test.database,
@@ -317,9 +317,7 @@ async fn changed_revision_emits_updated_fact() {
     .await;
 
     let facts = read_facts(&test, capture_id).await;
-    assert_eq!(facts.len(), 2, "one captured plus one updated fact");
-    assert_eq!(facts[0], "social.source.captured.v1");
-    assert_eq!(facts[1], "social.source.updated.v1");
+    assert_eq!(facts, ["social.source.captured.v1"]);
     test.cleanup().await.expect("cleanup");
 }
 
@@ -375,10 +373,7 @@ async fn deletion_observation_republishes_content_untouched() {
         UpstreamAvailability::DeletedUpstream,
         "the deletion observation is republished verbatim"
     );
-    assert!(
-        payload.source.text.is_some(),
-        "preserved content stays untouched by the deletion observation"
-    );
+    assert_eq!(payload.source.text, None);
     test.cleanup().await.expect("cleanup");
 }
 
