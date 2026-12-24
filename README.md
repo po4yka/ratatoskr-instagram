@@ -108,6 +108,7 @@ captures
 capture_operations
 capture_analysis_links
 capture_notes
+library_posts
 export_snapshots
 import_runs
 import_run_transitions
@@ -345,6 +346,12 @@ The product listener exposes loopback commands under `/v1/accounts/instagram`: O
 a separate Platform rollout that registers the Instagram callback/provider, grants the audience-bound
 relay claim, and routes the Meta callback; this repository does not supply that cross-service change.
 
+## Read routes
+
+The product listener serves `/v1/instagram` for Platform's Edge, which names the user. A user reads their
+captured and imported posts and their data exports there. The Edge route itself belongs to Platform. [`docs/specs/read-routes.md`](docs/specs/read-routes.md) describes the routes,
+and `docs/examples/read-routes/` holds one answer of each.
+
 ## Linked content and analysis
 
 Instagram publishes normalized source data; it does not interpret it.
@@ -470,7 +477,7 @@ not a database migration or legacy import.
 
 ## Workspace integration
 
-`ratatoskr-workspace` pins this service (`workspace.toml` entry `instagram` in the `social` profile, with the commit in `workspace.lock`) and its harness checks it against the rest of the fleet: the operator listener `9082` and the product API `9083` in the port allocation table of `docs/DEPLOYMENT_TARGET.md`, the Instagram stanza and the Edge-provisioned durables `ratatoskr_instagram_browser_capture` and `ratatoskr_instagram_deletion_acks` in the bus ACL and durable checks. No composed Compose profile starts this service, and the cross-service evidence, the native smoke of changeset XR-021, has not run the social-capture flow for Instagram, so no end-to-end claim is made. The success path of public resolution against Meta needs a Meta app access token with `instagram_oembed` access, which this repository cannot provision. The connector stays independently testable with recorded public-resolution fixtures, synthetic exports, and mock OAuth/API servers.
+`ratatoskr-workspace` pins this service (`workspace.toml` entry `instagram` in the `social` profile, with the commit in `workspace.lock`) and its harness checks it against the rest of the fleet: the operator listener `9082` and the product API in the port allocation table of `docs/DEPLOYMENT_TARGET.md`, the Instagram stanza and the Edge-provisioned durables `ratatoskr_instagram_browser_capture` and `ratatoskr_instagram_deletion_acks` in the bus ACL and durable checks. No composed Compose profile starts this service, and the cross-service evidence, the native smoke of changeset XR-021, has not run the social-capture flow for Instagram, so no end-to-end claim is made. The success path of public resolution against Meta needs a Meta app access token with `instagram_oembed` access, which this repository cannot provision. The connector stays independently testable with recorded public-resolution fixtures, synthetic exports, and mock OAuth/API servers.
 
 ### Deployment
 

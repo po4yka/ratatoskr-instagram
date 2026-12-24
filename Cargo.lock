@@ -2113,7 +2113,9 @@ dependencies = [
  "metrics",
  "metrics-exporter-prometheus",
  "nkeys 0.6.0",
+ "ratatoskr-error-contracts",
  "ratatoskr-event-envelope",
+ "ratatoskr-identifiers",
  "ratatoskr-instagram-archive",
  "ratatoskr-operation-contracts",
  "ratatoskr-social-contracts",
@@ -2129,6 +2131,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "zip",
 ]
 
 [[package]]

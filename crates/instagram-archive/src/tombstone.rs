@@ -98,6 +98,10 @@ impl Database {
         .bind(removed_at)
         .execute(&mut *transaction)
         .await?;
+        sqlx::query("delete from instagram_archive.library_posts where capture_id = $1")
+            .bind(capture_id)
+            .execute(&mut *transaction)
+            .await?;
         sqlx::query(
             "update instagram_archive.captures set status = 'tombstoned' where capture_id = $1",
         )

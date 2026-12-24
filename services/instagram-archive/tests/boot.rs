@@ -326,7 +326,7 @@ fn the_shipped_example_loads() {
     );
     assert_eq!(
         value_of("RATATOSKR__API__LISTEN_ADDRESS").as_deref(),
-        Some("127.0.0.1:9083")
+        Some("127.0.0.1:8095")
     );
     assert_eq!(
         value_of("RATATOSKR__BUS__URL").as_deref(),
@@ -370,7 +370,7 @@ fn the_shipped_example_loads() {
         .expect("the shipped example is a valid configuration");
 
     assert_eq!(config.admin.listen_address.to_string(), "127.0.0.1:9082");
-    assert_eq!(config.api.listen_address.to_string(), "127.0.0.1:9083");
+    assert_eq!(config.api.listen_address.to_string(), "127.0.0.1:8095");
     assert_eq!(
         (
             config.tombstone.resend_after_seconds,

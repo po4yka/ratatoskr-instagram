@@ -1,8 +1,8 @@
 # /etc/ratatoskr/instagram.conf, root:ratatoskr-instagram 0640. systemd reads it as root and hands the values to the service process, so no secret is world-readable or on a command line.
 
-# The operator plane (/health/live, /health/ready, /metrics, /version) and the product API (POST /v1/captures, data exports). Both bind loopback only and the service refuses any other address. The ports are the allocation in the workspace docs/DEPLOYMENT_TARGET.md.
+# The operator plane (/health/live, /health/ready, /metrics, /version) and the product API (the read routes under /v1/instagram that Edge proxies, POST /v1/captures, data exports). Both bind loopback only and the service refuses any other address. The ports are the allocation in the workspace docs/DEPLOYMENT_TARGET.md.
 RATATOSKR__ADMIN__LISTEN_ADDRESS=127.0.0.1:9082
-RATATOSKR__API__LISTEN_ADDRESS=127.0.0.1:9083
+RATATOSKR__API__LISTEN_ADDRESS=127.0.0.1:8095
 
 # The archive database: the one shared database `ratatoskr`, as the role `ratatoskr_instagram`. A PostgreSQL administrator creates the role with deploy/postgres/role.sql (after Platform's 01-database-and-roles.sql) and sets its password with \password; replace CHANGE-ME with that password. The service applies its own schema, `instagram_archive`, at start.
 RATATOSKR__STORAGE__DATABASE_URL=postgres://ratatoskr_instagram:CHANGE-ME@127.0.0.1:5432/ratatoskr

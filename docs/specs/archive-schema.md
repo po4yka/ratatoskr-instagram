@@ -13,6 +13,7 @@ The PostgreSQL schema `instagram_archive`, which only `ratatoskr-instagram` owns
 | Media | `profiles`, `media`, `media_relations`, `media_revisions`, `raw_records`, `availability_observations` |
 | Own media | `own_media_sync_runs`, `own_media_sync_state`, `own_media_sync_items`, `own_media_authority` |
 | Captures | `captures`, `capture_operations`, `capture_analysis_links`, `capture_notes` |
+| Reading | `library_posts` |
 | Data Export | `export_snapshots`, `import_runs`, `import_run_transitions`, `export_records`, `export_completeness_reports`, `export_reprocessing_runs`, `export_reprocessing_items` |
 | Events | `outbox_events`, `inbox_events` |
 | Lifecycle | `deletion_operations`, `deletion_effects`, `local_source_removals`, `blob_deletion_tasks`, `reresolution_runs`, `reresolution_items` |
@@ -32,6 +33,7 @@ The PostgreSQL schema `instagram_archive`, which only `ratatoskr-instagram` owns
 - Each of these rules is a named CHECK constraint. The database refuses any other value.
 - An export receipt is unique per owner and archive digest. An operation identity is unique per owner. Normalized export records and reports belong to an owner through their run.
 - Provider identity columns that must be unique are unique in the database.
+- A row of `library_posts` names exactly one origin: a capture or an import run.
 - No foreign key crosses the schema boundary, in either direction. An identifier that another service owns is a plain column.
 
 ## Acknowledgement columns of the outbox

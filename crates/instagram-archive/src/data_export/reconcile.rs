@@ -8,7 +8,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::{ImportError, ReceiptError, decode_blob_ref};
-use crate::{PersistenceError, permalink, publishing};
+use crate::{PersistenceError, library, permalink, publishing};
 
 /// Honest boundary attached to every completeness report.
 pub(super) const AUTHORITY_DISCLAIMER: &str = "An export is one observation; it does not prove complete account history or Instagram native Saved membership, and absence does not prove unsave or deletion.";
@@ -293,6 +293,17 @@ async fn reconcile_record(
         observed_at,
     )
     .await?;
+    library::insert_imported(
+        transaction,
+        owner,
+        run_id,
+        provider_id,
+        canonical_url,
+        payload,
+    )
+    .await
+    .map_err(PersistenceError::Query)
+    .map_err(ReceiptError::from)?;
     Ok(())
 }
 

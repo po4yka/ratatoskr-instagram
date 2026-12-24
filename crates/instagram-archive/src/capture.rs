@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 use crate::capability::AvailabilityObservationKind;
 use crate::database::Database;
+use crate::library;
 use crate::permalink::{self, PermalinkError};
 
 /// Which Ratatoskr client delivered the capture.
@@ -262,11 +263,22 @@ pub(crate) async fn submit_capture_in_transaction(
     .execute(&mut *transaction)
     .await
     .map_err(CaptureError::Persistence)?;
+    let created = inserted.rows_affected() == 1;
 
     // One read path serves both branches: on a won race the winner is the
     // row just inserted; on a lost race it is the earlier record.
     let record = read_capture(transaction, request.user_ref, &permalink.url).await?;
-    let created = inserted.rows_affected() == 1;
+    if created {
+        library::insert_captured(
+            transaction,
+            request.user_ref,
+            record.capture_id,
+            &permalink.url,
+            record.captured_at,
+        )
+        .await
+        .map_err(CaptureError::Persistence)?;
+    }
 
     Ok(if created {
         CaptureSubmission::Created(record)

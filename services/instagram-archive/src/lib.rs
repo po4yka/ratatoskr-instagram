@@ -32,6 +32,7 @@ pub mod deletion_acks;
 /// The `JetStream` carrier behind the outbox seam.
 pub mod nats_transport;
 pub mod product;
+mod read_api;
 /// The outbox relay loop.
 pub mod relay;
 

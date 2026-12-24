@@ -39,6 +39,7 @@ A URL that is not such a permalink is refused with one reason, and it creates no
 | `telegram` | Refused, because the contract has no method for it |
 
 - The capture also keeps the client source, the canonical URL and the captured time that the user supplied.
+- The transaction that creates a capture also adds it to the posts that [read-routes.md](read-routes.md) describes.
 - The idempotency key is stored for correlation only. It is never part of the identity.
 
 ## Recording an unavailable source
