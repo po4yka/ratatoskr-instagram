@@ -8,9 +8,9 @@
 //! bind both listeners (operator and product), mark readiness — then serve
 //! until SIGTERM or SIGINT and drain within the configured bound.
 //!
-//! After the listeners bind, the broker lane (command consumer, outbox relay, capture resolver)
-//! runs under a supervisor; if any of its tasks ends, readiness flips and the process exits
-//! non-zero.
+//! The background tasks run under the supervisor of `ratatoskr-service-runtime`. A task that stops
+//! is down in the readiness answer and starts again; the process keeps serving. It also serves while
+//! the bus is down.
 //!
 //! Exit codes: `0` clean run; `1` runtime failure; `2` invalid command
 //! grammar; `78` (`EX_CONFIG`) configuration unreadable or invalid.
@@ -26,13 +26,16 @@ use ratatoskr_instagram_archive::data_export::DataExportWorker;
 use ratatoskr_instagram_archive::provider::{
     REFRESH_SUPPORTED, ReqwestInstagramProvider, ReqwestOAuthCodeRelay,
 };
+use ratatoskr_instagram_archive::public_surface::HttpPublicSurface;
 use ratatoskr_instagram_archive::telemetry::SERVICE_NAME;
 use ratatoskr_instagram_archive::{Config, Database};
 use ratatoskr_instagram_archive_service::{
-    DataExportRuntime, OfficialAccountRuntime, RuntimeState,
+    DataExportRuntime, OfficialAccountRuntime, RuntimeState, bus, tasks,
 };
+use ratatoskr_service_runtime::{Component, Supervisor};
+use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 
-mod bus;
 mod reprocess_export;
 
 /// How often the prober copies the database answer into the readiness facts.
@@ -141,7 +144,7 @@ async fn tokio_main() -> Result<(), ExitCode> {
         ExitCode::from(78)
     })?;
 
-    let bus_lane = prepare_bus_lane(&config).await?;
+    let surface = build_surface(&config)?;
 
     let runtime = Arc::new(RuntimeState::new());
     let admin_listener = tokio::net::TcpListener::bind(config.admin.listen_address)
@@ -168,53 +171,24 @@ async fn tokio_main() -> Result<(), ExitCode> {
     // The first probe happens before readiness flips, so the process never
     // reports itself ready over an unverified dependency.
     let prober = spawn_database_prober(database.clone(), Arc::clone(&runtime));
-    // The consumer, the outbox relay and the capture resolver run under one supervisor. Facts
-    // are durable rows, so a slow pass degrades freshness, never correctness; a task that ENDS
-    // is a different matter and stops the process (XR-021 CONTRACTS.md S02 rule 5).
-    let (bus_failed, bus_failure) = tokio::sync::watch::channel(false);
-    let bus_supervisor = bus_lane.map(|lane| {
-        lane.spawn(
-            database.clone(),
-            &config,
-            Arc::clone(&runtime),
-            bus_failed.clone(),
-        )
-    });
+    let stop = CancellationToken::new();
+    let mut supervisor = Supervisor::new(runtime.tasks().clone(), stop.clone());
     let data_export_runtime = config
         .data_export
         .enabled
         .then(|| DataExportRuntime::new(config.data_export.clone()));
-    let data_export_worker = if config.data_export.enabled {
-        let worker = DataExportWorker::new(&database, &config.data_export).map_err(|error| {
-            tracing::error!(
-                error_class = error.class(),
-                "Data Export worker could not be configured"
-            );
-            ExitCode::from(78)
-        })?;
-        let (shutdown, receiver) = tokio::sync::watch::channel(false);
-        let handle = tokio::spawn(async move { worker.run(receiver).await });
-        Some((shutdown, handle))
-    } else {
-        None
-    };
-    let own_media_scheduler = if config.own_media.enabled {
-        let (keyring, provider) = official_accounts
-            .as_ref()
-            .ok_or_else(|| {
-                tracing::error!("own-media scheduling requires the official account runtime");
-                ExitCode::from(78)
-            })?
-            .own_media_dependencies();
-        Some(spawn_own_media_scheduler(
-            database.clone(),
-            keyring,
-            provider,
-            config.own_media,
-        ))
-    } else {
-        None
-    };
+    spawn_tasks(
+        &mut supervisor,
+        &config,
+        &database,
+        surface,
+        official_accounts.as_ref(),
+    )?;
+    // Registered before startup completes, so the process is never ready without its bus.
+    let connection = config
+        .bus
+        .as_ref()
+        .map(|_| runtime.tasks().component("bus"));
     runtime.mark_startup_complete();
     tracing::info!(
         admin = %config.admin.listen_address,
@@ -224,179 +198,194 @@ async fn tokio_main() -> Result<(), ExitCode> {
 
     let metrics_handle = guard.metrics_handle();
     let shutdown_bound = Duration::from_millis(config.limits.shutdown_timeout_ms);
-    let (admin_result, api_result) = tokio::join!(
-        serve_admin(
-            admin_listener,
-            Arc::clone(&runtime),
-            move || metrics_handle.render(),
-            shutdown_bound,
-            bus_failure.clone(),
-        ),
-        serve_product(
-            api_listener,
-            database.clone(),
-            official_accounts,
-            data_export_runtime,
-            shutdown_bound,
-            bus_failure,
-        ),
+    let admin =
+        ratatoskr_instagram_archive_service::admin_router(Arc::clone(&runtime), move || {
+            metrics_handle.render()
+        });
+    let product = ratatoskr_instagram_archive_service::product::product_router_with_runtimes(
+        database.clone(),
+        official_accounts,
+        data_export_runtime,
     );
+    let (admin_result, api_result, bus_result, stopped_at) = tokio::join!(
+        serve_plane("operator", admin_listener, admin, &stop, shutdown_bound),
+        serve_plane("product", api_listener, product, &stop, shutdown_bound),
+        start_bus(
+            &mut supervisor,
+            &config,
+            connection.as_ref(),
+            &stop,
+            &database
+        ),
+        wait_for_stop(&runtime, &stop),
+    );
+    // The tasks began to stop together with the listeners, so both share one window.
+    let left = shutdown_bound.saturating_sub(stopped_at.elapsed());
+    if let Err(error) = supervisor.drain(left).await {
+        tracing::warn!(%error, "background tasks exceeded the shutdown bound");
+    }
     prober.abort();
-    if let Some(supervisor) = bus_supervisor {
-        supervisor.abort();
-    }
-    if let Some((shutdown, mut worker)) = data_export_worker {
-        let _ = shutdown.send(true);
-        if tokio::time::timeout(shutdown_bound, &mut worker)
-            .await
-            .is_err()
-        {
-            worker.abort();
-            tracing::warn!(
-                error_class = "data_export_worker_shutdown_timeout",
-                "Data Export worker exceeded the shutdown bound"
-            );
-        }
-    }
-    if let Some(scheduler) = own_media_scheduler {
-        scheduler.abort();
-        if let Err(error) = scheduler.await
-            && !error.is_cancelled()
-        {
-            tracing::error!(
-                error_class = "own_media_scheduler_join",
-                "own-media scheduler stopped unexpectedly"
-            );
-        }
-    }
     database.close().await;
 
-    match (admin_result, api_result) {
-        (Ok(()), Ok(())) => {
-            guard.shutdown();
-            Ok(())
-        }
-        (admin_result, api_result) => {
-            for (plane, result) in [("operator", admin_result), ("product", api_result)] {
-                if let Err(error) = result {
-                    tracing::error!(%error, "the {plane} server failed");
-                }
-            }
-            Err(ExitCode::FAILURE)
+    let mut clean = true;
+    for (part, result) in [
+        ("operator server", admin_result),
+        ("product server", api_result),
+        ("bus lane", bus_result),
+    ] {
+        if let Err(error) = result {
+            tracing::error!(%error, "the {part} failed");
+            clean = false;
         }
     }
+    if !clean {
+        return Err(ExitCode::FAILURE);
+    }
+    guard.shutdown();
+    Ok(())
 }
 
-/// Prepares the broker lane, or reports why the process must not start.
-///
-/// With a configured bus a failure here is a startup failure before readiness can be exposed;
-/// a configuration failure is `EX_CONFIG`. Without a bus nothing publishes or resolves, which
-/// leaves outbox rows unpublished instead of marking them delivered.
-async fn prepare_bus_lane(config: &Config) -> Result<Option<bus::BusLane>, ExitCode> {
-    let Some(bus_config) = config.bus.as_ref() else {
+/// Builds the public-resolution surface that the capture resolver of a configured bus needs. A
+/// missing token or an unusable endpoint is a configuration failure (exit 78).
+fn build_surface(config: &Config) -> Result<Option<HttpPublicSurface>, ExitCode> {
+    if config.bus.is_none() {
         tracing::warn!(
             "no bus is configured: no publisher or resolver starts and outbox rows stay unpublished"
         );
         return Ok(None);
-    };
-    match bus::BusLane::connect(config, bus_config).await {
-        Ok(lane) => Ok(Some(lane)),
-        Err(bus::LaneError::Configuration(reason)) => {
-            tracing::error!(%reason, "the broker lane is misconfigured");
+    }
+    let resolution = &config.public_resolution;
+    let surface = resolution
+        .load_access_token()
+        .map_err(|error| error.to_string())
+        .and_then(|token| {
+            HttpPublicSurface::new(&resolution.endpoint, token).map_err(|error| error.to_string())
+        });
+    match surface {
+        Ok(surface) => Ok(Some(surface)),
+        Err(reason) => {
+            tracing::error!(%reason, "public resolution is misconfigured");
             Err(ExitCode::from(78))
-        }
-        Err(bus::LaneError::Runtime(reason)) => {
-            tracing::error!(%reason, "the broker lane could not start");
-            Err(ExitCode::FAILURE)
         }
     }
 }
 
-/// Serves one plane until its server stops, a signal arrives, or a bus task ends, draining
-/// within the bound each way. The shared pool is closed by the caller.
+/// Starts the supervised tasks that need no connection to the bus.
+fn spawn_tasks(
+    supervisor: &mut Supervisor,
+    config: &Config,
+    database: &Database,
+    surface: Option<HttpPublicSurface>,
+    official_accounts: Option<&OfficialAccountRuntime>,
+) -> Result<(), ExitCode> {
+    if let Some(surface) = surface {
+        tasks::keep_outbox(
+            supervisor,
+            database.clone(),
+            config.tombstone.resend_policy(),
+            tasks::OUTBOX_INTERVAL,
+        );
+        tasks::resolve_captures(
+            supervisor,
+            database.clone(),
+            surface,
+            &config.public_resolution,
+        );
+    }
+    if config.data_export.enabled {
+        let worker = DataExportWorker::new(database, &config.data_export).map_err(|error| {
+            tracing::error!(
+                error_class = error.class(),
+                "Data Export worker could not be configured"
+            );
+            ExitCode::from(78)
+        })?;
+        tasks::import_exports(supervisor, worker);
+    }
+    if config.own_media.enabled {
+        let (keyring, provider) = official_accounts
+            .ok_or_else(|| {
+                tracing::error!("own-media scheduling requires the official account runtime");
+                ExitCode::from(78)
+            })?
+            .own_media_dependencies();
+        tasks::sync_own_media(
+            supervisor,
+            database.clone(),
+            keyring,
+            provider,
+            config.own_media,
+        );
+    }
+    Ok(())
+}
+
+/// Starts the bus tasks as soon as the bus answers. Without a bus there is nothing to start.
+async fn start_bus(
+    supervisor: &mut Supervisor,
+    config: &Config,
+    connection: Option<&Component>,
+    stop: &CancellationToken,
+    database: &Database,
+) -> Result<(), String> {
+    let (Some(bus_config), Some(connection)) = (config.bus.as_ref(), connection) else {
+        return Ok(());
+    };
+    let started = bus::start(
+        supervisor,
+        connection,
+        stop,
+        database,
+        bus_config,
+        &config.publisher,
+    )
+    .await;
+    if started.is_err() {
+        stop.cancel();
+    }
+    started.map_err(|error| error.to_string())
+}
+
+/// Waits for a signal, or for a part of the process that failed, and stops everything. Readiness
+/// fails at once; the listeners stay open while their requests finish.
+async fn wait_for_stop(runtime: &RuntimeState, stop: &CancellationToken) -> Instant {
+    tokio::select! {
+        () = stop.cancelled() => {}
+        signal = shutdown_signal() => {
+            if let Err(error) = signal {
+                tracing::error!(%error, "the stop signals cannot be received; the process stops");
+            }
+        }
+    }
+    runtime.begin_draining();
+    stop.cancel();
+    Instant::now()
+}
+
+/// Serves one plane until `stop`, and lets its requests finish within the bound. A server that
+/// fails stops the process.
 async fn serve_plane(
     plane: &'static str,
     listener: tokio::net::TcpListener,
     router: axum::Router,
-    on_signal: impl Fn(),
+    stop: &CancellationToken,
     shutdown_timeout: Duration,
-    mut bus_failure: tokio::sync::watch::Receiver<bool>,
 ) -> Result<(), String> {
-    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
     let server = axum::serve(listener, router)
-        .with_graceful_shutdown(async move {
-            let _ignored = shutdown_rx.await;
-        })
+        .with_graceful_shutdown(stop.clone().cancelled_owned())
         .into_future();
     tokio::pin!(server);
     tokio::select! {
         result = &mut server => {
-            result.map_err(|error| error.to_string())
+            stop.cancel();
+            return result.map_err(|error| error.to_string());
         }
-        _ = bus_failure.wait_for(|failed| *failed) => {
-            on_signal();
-            let _ignored = shutdown_tx.send(());
-            let _ignored = tokio::time::timeout(shutdown_timeout, &mut server).await;
-            Err(format!("the {plane} server stopped because a bus task ended"))
-        }
-        result = shutdown_signal() => {
-            result.map_err(|error| error.to_string())?;
-            on_signal();
-            let _ignored = shutdown_tx.send(());
-            if tokio::time::timeout(shutdown_timeout, &mut server).await.is_err() {
-                return Err(format!("the {plane} server did not stop within the shutdown bound"));
-            }
-            Ok(())
-        }
+        () = stop.cancelled() => {}
     }
-}
-
-/// The operator plane: health, readiness, metrics, version.
-async fn serve_admin(
-    listener: tokio::net::TcpListener,
-    runtime: Arc<RuntimeState>,
-    render_metrics: impl Fn() -> String + Send + Sync + 'static,
-    shutdown_timeout: Duration,
-    bus_failure: tokio::sync::watch::Receiver<bool>,
-) -> Result<(), String> {
-    let router =
-        ratatoskr_instagram_archive_service::admin_router(Arc::clone(&runtime), render_metrics);
-    serve_plane(
-        "operator",
-        listener,
-        router,
-        // Readiness fails immediately; the listener stays open through the
-        // drain window so in-flight requests finish.
-        || runtime.begin_draining(),
-        shutdown_timeout,
-        bus_failure,
-    )
-    .await
-}
-
-/// The product plane: capture intake for platform callers.
-async fn serve_product(
-    listener: tokio::net::TcpListener,
-    database: Database,
-    official_accounts: Option<OfficialAccountRuntime>,
-    data_export: Option<DataExportRuntime>,
-    shutdown_timeout: Duration,
-    bus_failure: tokio::sync::watch::Receiver<bool>,
-) -> Result<(), String> {
-    let router = ratatoskr_instagram_archive_service::product::product_router_with_runtimes(
-        database,
-        official_accounts,
-        data_export,
-    );
-    serve_plane(
-        "product",
-        listener,
-        router,
-        || (),
-        shutdown_timeout,
-        bus_failure,
-    )
-    .await
+    tokio::time::timeout(shutdown_timeout, &mut server)
+        .await
+        .map_err(|_elapsed| format!("the {plane} server did not stop within the shutdown bound"))?
+        .map_err(|error| error.to_string())
 }
 
 fn build_official_runtime(config: &Config) -> Result<Option<OfficialAccountRuntime>, String> {
@@ -481,45 +470,6 @@ fn spawn_database_prober(
         loop {
             ticker.tick().await;
             runtime.set_database_reachable(database.ping().await.is_ok());
-        }
-    })
-}
-
-/// Runs disabled-by-default due-account own-media passes at a delayed cadence.
-fn spawn_own_media_scheduler(
-    database: Database,
-    keyring: ratatoskr_instagram_archive::credentials::crypto::CredentialKeyring,
-    provider: Arc<dyn ratatoskr_instagram_archive::provider::InstagramProvider>,
-    config: ratatoskr_instagram_archive::own_media::OwnMediaSyncConfig,
-) -> tokio::task::JoinHandle<()> {
-    let interval = Duration::from_secs(config.cadence_seconds);
-    tokio::spawn(async move {
-        let executor = ratatoskr_instagram_archive::own_media::OwnMediaSyncExecutor::new(
-            &database,
-            &keyring,
-            provider.as_ref(),
-            config,
-        );
-        let mut ticker = tokio::time::interval(interval);
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        ticker.tick().await; // consume the immediate tick
-        loop {
-            ticker.tick().await; // first pass starts after one configured cadence
-            match executor.run_due_once(time::OffsetDateTime::now_utc()).await {
-                Ok(summary) => tracing::info!(
-                    attempted = summary.attempted,
-                    completed = summary.completed,
-                    capability_noops = summary.capability_noops,
-                    retryable = summary.retryable,
-                    failed = summary.failed,
-                    "own-media scheduler pass completed"
-                ),
-                Err(error) => tracing::error!(
-                    error_class = "own_media_scheduler_database",
-                    %error,
-                    "own-media scheduler pass failed"
-                ),
-            }
         }
     })
 }

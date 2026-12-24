@@ -12,9 +12,8 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use super::{
-    FactKind, PublishError, SOCIAL_PLATFORM, envelope_event_id, envelope_value_at,
-    instant_from_time, own_media_source_identity, owner_ref, parse_source_id, text_violation,
-    violation,
+    FactKind, PublishError, SOCIAL_PLATFORM, envelope_value_at, instant_from_time,
+    own_media_source_identity, owner_ref, parse_source_id, text_violation, violation,
 };
 
 /// Appends one owner-scoped observation unless the exact normalized digest
@@ -37,10 +36,9 @@ pub(crate) async fn append_fact(
     let source_uuid = source_id.to_string();
     let prior: Vec<Option<String>> = sqlx::query_scalar(
         "select payload #>> '{payload,source,content_digest,hex}'
-         from instagram_archive.outbox_events
+         from instagram_archive.outbox
          where aggregate_type = 'media' and aggregate_id = $1
-           and event_type in ('social.source.captured.v1', 'social.source.updated.v1')
-         order by occurred_at, event_id",
+           and subject in ('evt.social.source.captured.v1', 'evt.social.source.updated.v1')",
     )
     .bind(source_id)
     .fetch_all(&mut *transaction)
@@ -111,23 +109,8 @@ pub(crate) async fn append_fact(
             occurred_at,
         )?
     };
-    let event_id = envelope_event_id(&payload_value)?;
-    let inserted = sqlx::query(
-        "insert into instagram_archive.outbox_events
-         (event_id, event_type, aggregate_type, aggregate_id, payload,
-          correlation_id, causation_id, occurred_at)
-         values ($1, $2, 'media', $3, $4, $5, null, $6)
-         on conflict do nothing",
-    )
-    .bind(event_id)
-    .bind(kind.event_type())
-    .bind(source_id)
-    .bind(payload_value)
-    .bind(event_id)
-    .bind(observed_at)
-    .execute(&mut *transaction)
-    .await?;
-    Ok(inserted.rows_affected() == 1)
+    let queued = super::outbox::append(transaction, "media", source_id, payload_value).await?;
+    Ok(queued.is_some())
 }
 
 #[expect(

@@ -37,7 +37,7 @@ pub struct Config {
     pub telemetry: TelemetryConfig,
     /// Resource and shutdown limits.
     pub limits: Limits,
-    /// Outbox publisher loop configuration.
+    /// Outbox relay configuration.
     pub publisher: PublisherConfig,
     /// Resend timing of an unacknowledged removal.
     pub tombstone: TombstoneConfig,

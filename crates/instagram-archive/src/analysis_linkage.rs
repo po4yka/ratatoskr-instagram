@@ -16,6 +16,9 @@ use crate::publishing::{PublishError, current_content_digest, source_identity};
 /// Stable inbox consumer identity for Knowledge completion facts.
 const ANALYSIS_CONSUMER: &str = "ratatoskr-instagram-analysis";
 
+/// The subject of a Knowledge completion fact.
+const ANALYSIS_SUBJECT: &str = "evt.knowledge.analysis.completed.v1";
+
 /// Result of accepting one at-least-once Knowledge completion delivery.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnalysisCompletionOutcome {
@@ -77,35 +80,31 @@ impl Database {
         .map_err(|error| AnalysisCompletionError::InvalidTimestamp(error.to_string()))?;
 
         let mut transaction = self.pool().begin().await?;
-        let claimed: Option<(i32,)> = sqlx::query_as(
-            "insert into instagram_archive.inbox_events \
-             (consumer_name, event_id, consumed_at, handler_outcome) \
-             values ($1, $2, now(), 'processed') \
-             on conflict do nothing returning 1",
-        )
-        .bind(ANALYSIS_CONSUMER)
-        .bind(event_id)
-        .fetch_optional(&mut *transaction)
-        .await?;
-        if claimed.is_none() {
+        let first = self
+            .inbox()?
+            .record(
+                &mut transaction,
+                ANALYSIS_CONSUMER,
+                event_id,
+                ANALYSIS_SUBJECT,
+            )
+            .await?;
+        if !first {
             transaction.commit().await?;
             return Ok(AnalysisCompletionOutcome::Duplicate);
         }
 
         let outcome = link_matching_capture(&mut transaction, &completion, completed_at).await?;
-        sqlx::query(
-            "update instagram_archive.inbox_events set handler_outcome = $3 \
-             where consumer_name = $1 and event_id = $2",
-        )
-        .bind(ANALYSIS_CONSUMER)
-        .bind(event_id)
-        .bind(if outcome == AnalysisCompletionOutcome::Linked {
-            "processed"
-        } else {
-            "skipped"
-        })
-        .execute(&mut *transaction)
-        .await?;
+        if outcome != AnalysisCompletionOutcome::Linked {
+            sqlx::query(
+                "update instagram_archive.inbox set outcome = 'skipped' \
+                 where consumer = $1 and message_id = $2",
+            )
+            .bind(ANALYSIS_CONSUMER)
+            .bind(event_id)
+            .execute(&mut *transaction)
+            .await?;
+        }
         transaction.commit().await?;
         Ok(outcome)
     }

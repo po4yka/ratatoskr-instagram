@@ -1,6 +1,6 @@
-//! An unacknowledged removal is visible to an operator and invisible to readiness (XR-021
-//! CONTRACTS.md R5-11 rule 4). The gauges are process-global, so this test binary holds only
-//! this test and installs the only metrics recorder.
+//! The operator gauges of the outbox: an unacknowledged removal is visible and is not unpublished
+//! work (XR-021 CONTRACTS.md R5-11 rule 4). The gauges are process-global, so this test binary
+//! holds only this test and installs the only metrics recorder.
 
 #![allow(
     clippy::expect_used,
@@ -8,32 +8,13 @@
     reason = "the disposable database assertions are the integration contract"
 )]
 
-use std::time::Duration;
-
 use metrics_exporter_prometheus::PrometheusBuilder;
 use ratatoskr_instagram_archive::publishing::{
-    AckOutcome, PassVerdict, REMOVAL_EVENT_TYPE, ResendPolicy, acknowledge, run_once,
-    unacknowledged_removals,
+    AckOutcome, REMOVAL_SUBJECT, acknowledge, refresh_gauges, unacknowledged_removals,
 };
 use ratatoskr_instagram_archive::test_support::TestDatabase;
-use ratatoskr_instagram_archive::{EventTransport, TransportError};
 use serde_json::json;
 use uuid::Uuid;
-
-const POLICY: ResendPolicy = ResendPolicy::new(Duration::from_secs(30), Duration::from_secs(100));
-
-/// Accepts every delivery.
-struct Accepting;
-
-impl EventTransport for Accepting {
-    fn deliver(
-        &self,
-        _event_id: Uuid,
-        _envelope_json: &str,
-    ) -> impl Future<Output = Result<(), TransportError>> {
-        std::future::ready(Ok(()))
-    }
-}
 
 fn gauge(rendered: &str, name: &str) -> f64 {
     rendered
@@ -52,70 +33,82 @@ async fn an_unacknowledged_removal_is_not_unpublished_work() {
     let test = TestDatabase::create().await.expect("a disposable database");
     let owner = Uuid::now_v7();
     let removal = Uuid::now_v7();
+    let removed_at = time::OffsetDateTime::now_utc() - time::Duration::seconds(120);
     sqlx::query(
-        "insert into instagram_archive.outbox_events \
-         (event_id, event_type, aggregate_type, aggregate_id, payload, occurred_at) \
-         values ($1, $2, 'capture', $3, $4, now() - interval '120 seconds')",
+        "insert into instagram_archive.outbox (message_id, subject, payload, published_at) \
+         values ($1, $2, $3, now())",
     )
     .bind(removal)
-    .bind(REMOVAL_EVENT_TYPE)
-    .bind(Uuid::now_v7())
-    .bind(json!({"event_id": removal.to_string(), "tenant_id": format!("user:{owner}")}))
+    .bind(REMOVAL_SUBJECT)
+    .bind(json!({
+        "event_id": removal.to_string(),
+        "tenant_id": format!("user:{owner}"),
+        "occurred_at": removed_at
+            .format(&time::format_description::well_known::Rfc3339)
+            .expect("a wire instant"),
+    }))
     .execute(test.database.pool())
     .await
-    .expect("the removal is inserted");
+    .expect("the published removal is inserted");
+    sqlx::query(
+        "insert into instagram_archive.outbox (message_id, subject, payload, undeliverable_at) \
+         values ($1, 'evt.social.source.captured.v1', '{}', now())",
+    )
+    .bind(Uuid::now_v7())
+    .execute(test.database.pool())
+    .await
+    .expect("the undeliverable fact is inserted");
 
-    let pass = run_once(test.database.pool(), &Accepting, 16, POLICY)
+    refresh_gauges(&test.database)
         .await
-        .expect("the pass runs");
-
-    assert_eq!(
-        (pass.delivered, pass.remaining, pass.verdict),
-        (1, 0, PassVerdict::Healthy)
-    );
+        .expect("the gauges are refreshed");
     let rendered = recorder.render();
     assert!(
-        gauge(&rendered, "instagram_outbox_unpublished_depth") < 0.5,
-        "an unacknowledged removal is not unpublished depth: {rendered}"
+        gauge(&rendered, "instagram_outbox_unpublished_depth ") < 0.5,
+        "neither row is unpublished work: {rendered}"
     );
     assert!(
-        (gauge(&rendered, "instagram_unacknowledged_tombstones") - 1.0).abs() < 0.5,
+        (gauge(&rendered, "instagram_outbox_undeliverable ") - 1.0).abs() < 0.5,
+        "{rendered}"
+    );
+    assert!(
+        (gauge(&rendered, "instagram_unacknowledged_tombstones ") - 1.0).abs() < 0.5,
         "{rendered}"
     );
     assert!(
         gauge(
             &rendered,
-            "instagram_oldest_unacknowledged_tombstone_age_seconds"
+            "instagram_oldest_unacknowledged_tombstone_age_seconds "
         ) >= 119.0,
-        "{rendered}"
+        "the age counts from the removal, not from the last publish: {rendered}"
     );
     let waiting = unacknowledged_removals(test.database.pool())
         .await
         .expect("the gauges' source answers");
     assert_eq!(waiting.count, 1);
-    assert!(waiting.oldest_age_seconds >= 119.0);
 
+    let mut connection = test.database.pool().acquire().await.expect("a connection");
     acknowledge(
-        test.database.pool(),
+        &mut connection,
         removal,
         &format!("user:{owner}"),
         AckOutcome::Applied,
     )
     .await
     .expect("the acknowledgement is recorded");
-    run_once(test.database.pool(), &Accepting, 16, POLICY)
+    drop(connection);
+    refresh_gauges(&test.database)
         .await
-        .expect("the next pass runs");
+        .expect("the gauges are refreshed");
     let rendered = recorder.render();
-    assert!(
-        gauge(&rendered, "instagram_unacknowledged_tombstones") < 0.5,
-        "the gauge moves down once Knowledge answered: {rendered}"
-    );
-    assert!(
-        gauge(
-            &rendered,
-            "instagram_oldest_unacknowledged_tombstone_age_seconds"
-        ) < 0.5
-    );
+    for name in [
+        "instagram_unacknowledged_tombstones ",
+        "instagram_oldest_unacknowledged_tombstone_age_seconds ",
+    ] {
+        assert!(
+            gauge(&rendered, name) < 0.5,
+            "the gauge moves down once Knowledge answered: {rendered}"
+        );
+    }
     test.cleanup().await.expect("cleanup");
 }

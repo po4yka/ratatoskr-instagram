@@ -129,8 +129,8 @@ async fn captured_post(test: &TestDatabase, owner: Uuid) -> Uuid {
 )]
 async fn facts(test: &TestDatabase, capture_id: Uuid) -> Vec<Fact> {
     let rows: Vec<(serde_json::Value,)> = sqlx::query_as(
-        "select payload from instagram_archive.outbox_events \
-         where aggregate_type = 'capture' and aggregate_id = $1 order by event_id",
+        "select payload from instagram_archive.outbox \
+         where aggregate_type = 'capture' and aggregate_id = $1 order by position",
     )
     .bind(capture_id)
     .fetch_all(test.database.pool())

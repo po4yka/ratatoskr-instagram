@@ -111,8 +111,8 @@ import_run_transitions
 export_records
 export_completeness_reports
 availability_observations
-outbox_events
-inbox_events
+outbox
+inbox
 deletion_operations
 deletion_effects
 local_source_removals
@@ -130,10 +130,11 @@ Large export archives, media files, screenshots, raw API/oEmbed payloads, and un
 The service requires `RATATOSKR__BUS__URL` and runs durable consumer
 `ratatoskr_instagram_browser_capture` on only
 `cmd.instagram.capture.requested.v1`. It validates the canonical command envelope and closed
-Instagram provenance before writing the owned inbox and capture record. A configured broker that
+Instagram provenance before writing the owned inbox and capture record. While the broker
 cannot authenticate, connect, or expose the preprovisioned
 `ratatoskr_instagram_browser_capture` durable on `ratatoskr_commands`, or the preprovisioned
-`ratatoskr_instagram_deletion_acks` durable on `ratatoskr_events`, prevents startup. Platform
+`ratatoskr_instagram_deletion_acks` durable on `ratatoskr_events`, the process serves its product
+API, is not ready and tries again. Platform
 provisions those fixed consumers; the deployment identity needs subscribe permission for that
 command subject and must not hold broad `$JS.API.>` permission.
 
@@ -164,16 +165,17 @@ The outbox relay publishes the stored envelopes to JetStream (`evt.platform.oper
 `evt.social.source.captured.v1`, `.updated.v1`, `.removed.v1`) under the event id as
 `Nats-Msg-Id`, and marks a row published only after the broker acknowledged it. A denied publish
 is invisible to the client and surfaces as a missing acknowledgement: check the NATS server log
-for a `Publish Violation`. If the relay, the consumer or the resolver stops, the process flips
-readiness and exits non-zero.
+for a `Publish Violation`. If the relay, a consumer or the resolver stops, readiness fails and names
+it, and the task starts again after 1 to 30 seconds. The process does not exit
+([`service-runtime`](docs/specs/service-runtime.md)).
 
 ### Removal acknowledgement (XR-021 CONTRACTS.md R5-11)
 
-The events stream drops its oldest messages after 7 days or at 1 GiB, so a `social.source.removed.v1` fact that Knowledge has not consumed in time would be lost silently. The relay therefore keeps such a row: it arms `next_resend_at` when it marks the row published, publishes the stored bytes again, with the same event id and the same `Nats-Msg-Id`, whenever the row is due and unacknowledged, and doubles the delay after each copy up to a cap. The delay starts at `RATATOSKR__TOMBSTONE__RESEND_AFTER_SECONDS` (default 600, 30 to 86400) and is capped at `RATATOSKR__TOMBSTONE__RESEND_CAP_SECONDS` (default 21600, at most 604800). The events stream collapses a repeated message id inside its 120 second duplicate window, so a resend sooner than that changes nothing at the broker; a native smoke that wants to see a second stream copy sets at least 150. The resend stops only when `acknowledged_at` is set.
+The events stream drops its oldest messages after 7 days or at 1 GiB, so a `social.source.removed.v1` fact that Knowledge has not consumed in time would be lost silently. The service therefore keeps such a row and queues it again whenever it is due and unacknowledged. The relay publishes the stored bytes, with the same event id and the same `Nats-Msg-Id`, and the delay doubles after each repeat up to a cap. The delay starts at `RATATOSKR__TOMBSTONE__RESEND_AFTER_SECONDS` (default 600, 30 to 86400) and is capped at `RATATOSKR__TOMBSTONE__RESEND_CAP_SECONDS` (default 21600, at most 604800). The events stream collapses a repeated message id inside its 120 second duplicate window, so a resend sooner than that changes nothing at the broker; a native smoke that wants to see a second stream copy sets at least 150. The resend stops only when `acknowledged_at` is set.
 
-The service consumes the Edge-provisioned durable `ratatoskr_instagram_deletion_acks` (events stream, filter `evt.knowledge.deletion.acknowledged.v1`, explicit acknowledgement, 30 second ack wait), verifies it before the process can report ready and never creates it. A valid acknowledgement from `ratatoskr-knowledge` sets `acknowledged_at` and `ack_outcome` on the removal with the same id and tenant. An outcome of `refused` also ends the resend, raises an ERROR log line with ids only and increments `instagram_tombstone_refused_total`: the data stays in Knowledge and an operator must look. An acknowledgement that names no removal of this service is acknowledged and ignored, and a message that is not a valid acknowledgement from Knowledge is terminated. The gauges `instagram_unacknowledged_tombstones` and `instagram_oldest_unacknowledged_tombstone_age_seconds` are served on the operator listener, and readiness does not depend on them: a Knowledge outage must not make this service unready. The owner's privacy deletion keeps a removal that Knowledge has not acknowledged.
+The service consumes the Edge-provisioned durable `ratatoskr_instagram_deletion_acks` (events stream, filter `evt.knowledge.deletion.acknowledged.v1`, explicit acknowledgement, 30 second ack wait), verifies it before the process can report ready and never creates it. A valid acknowledgement from `ratatoskr-knowledge` sets `acknowledged_at` and `ack_outcome` on the removal with the same id and tenant. An outcome of `refused` also ends the resend, raises an ERROR log line with ids only and increments `instagram_tombstone_refused_total`: the data stays in Knowledge and an operator must look. An acknowledgement that names no removal of this service is acknowledged and ignored, and a message that is not a valid acknowledgement from Knowledge is rejected. The gauges `instagram_unacknowledged_tombstones` and `instagram_oldest_unacknowledged_tombstone_age_seconds` are served on the operator listener, and readiness does not depend on them: a Knowledge outage must not make this service unready. The owner's privacy deletion keeps a removal that Knowledge has not acknowledged.
 
-The deployed ACL for the Instagram identity is the single reviewed stanza in `platform/deploy/nats/ratatoskr.conf`; `deploy/nats/identity.conf` is this service's copy of it, which `services/instagram-archive/tests/inbox_prefix.rs` runs on a private broker. The stanza lets the identity subscribe only to `_INBOX_instagram.>`, so `nats_transport::connect_bus`, the one function that opens the broker connection, sets the inbox prefix `_INBOX_instagram`. A build without the prefix cannot complete a JetStream request under that ACL (the call times out), so reload NATS and deploy the services of one snapshot together.
+The deployed ACL for the Instagram identity is the single reviewed stanza in `platform/deploy/nats/ratatoskr.conf`; `deploy/nats/identity.conf` is this service's copy of it, which `services/instagram-archive/tests/inbox_prefix.rs` runs on a private broker. The stanza lets the identity subscribe only to `_INBOX_instagram.>`, so `bus::connect_bus`, the one function that opens the broker connection, sets the inbox prefix `_INBOX_instagram`. A build without the prefix cannot complete a JetStream request under that ACL (the call times out), so reload NATS and deploy the services of one snapshot together.
 
 ### Public resolution configuration
 
@@ -410,11 +412,7 @@ instagram_export_reprocessing_total
 instagram_media_admission_total
 instagram_oauth_operations_total
 instagram_oldest_unacknowledged_tombstone_age_seconds
-instagram_outbox_delivered_total
-instagram_outbox_failed_total
-instagram_outbox_publisher_failing_total
-instagram_outbox_redelivered_total
-instagram_outbox_undeliverable_total
+instagram_outbox_undeliverable
 instagram_outbox_unpublished_depth
 instagram_provider_api_attempts_total
 instagram_public_resolution_credential_rejected_total

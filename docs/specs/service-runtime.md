@@ -1,6 +1,8 @@
 # Service runtime
 
-How the `ratatoskr-instagram` process takes its configuration, starts, reports its health and stops. An operator and the deployment see this.
+How the `ratatoskr-instagram` process takes its configuration, starts, supervises its tasks, reports its health and stops. An operator and the deployment see this.
+
+The relay of the outbox, the consumers, the inbox, the supervision and the readiness come from the crate `ratatoskr-service-runtime` of `ratatoskr-contracts`. [`service-runtime.md`](https://github.com/po4yka/ratatoskr-contracts/blob/main/docs/specs/service-runtime.md) there describes them. This file states what the service adds or sets.
 
 ## Configuration
 
@@ -16,12 +18,12 @@ How the `ratatoskr-instagram` process takes its configuration, starts, reports i
 - Logs are JSON, with a configurable filter. If the log pipeline cannot start, the process does not start.
 - The first record names the service, its version and its git SHA, and shows the effective configuration without secrets.
 - A bus without the public resolution surface is an invalid configuration, with exit code 78.
-- If a bus task stops before an orderly shutdown, the process stops being ready and exits with a non-zero code.
+- The process serves both listeners as soon as they are bound, also while the bus is down. It tries the bus again until it answers, and only then starts the relay and the consumers.
 
 | Exit code | Meaning |
 |---|---|
 | 0 | Clean stop, or a valid `check-config` |
-| 1 | A failure at startup or at run time, for example a missing database URL or an unreachable broker |
+| 1 | A failure at startup or at run time, for example a missing database URL or an unreachable database |
 | 2 | A wrong command line |
 | 78 | Invalid configuration |
 
@@ -36,19 +38,40 @@ How the `ratatoskr-instagram` process takes its configuration, starts, reports i
 
 - Every answer has `Cache-Control: no-store`, also a `404`. An unknown path gets a plain `404` without an error envelope.
 - Readiness is `503` until startup is complete and every listener is bound, then `200`, and `503` again when draining starts.
-- The checks come sorted by name: `bus`, `bus_publish`, `database`, `drain` and `startup`. A failing check has a reason: `startup_incomplete`, `shutdown_requested`, `dependency_unavailable` or `publish_failing`.
+- The checks come sorted by name: `database`, `drain`, `startup`, `bus`, and one for each supervised task that runs. One failing check makes the service unready, except `database`.
+- A failing check has a reason: `startup_incomplete`, `shutdown_requested`, `dependency_unavailable`, or the word that the runtime crate gives, for example `disconnected` for `bus` and `publish_failed` for `outbox`.
 - `database` appears only with a configured database. Its failure is visible but does not make the service unready. A probe refreshes it every 5 seconds, so a readiness request never opens a connection.
 
-## Publisher health
+## Supervised tasks
 
-- `bus_publish` fails when the last outbox pass tried to publish, at least one publish failed, and the oldest publishable row has `attempt_count >= 3` or is older than 300 seconds.
-- It passes again after a pass that published every due row or found no publishable row.
-- The relay keeps running meanwhile, and the process does not exit because of this check. An undeliverable row does not fail it.
+| Check | Work | Runs when |
+|---|---|---|
+| `outbox` | The relay. It publishes the outbox | The bus answered once |
+| `ratatoskr_instagram_browser_capture` | Consumes the capture commands | The bus answered once |
+| `ratatoskr_instagram_deletion_acks` | Consumes Knowledge's acknowledgements | The bus answered once |
+| `outbox_upkeep` | Queues unacknowledged removals again, sets the outbox gauges, deletes finished rows | A bus is configured |
+| `capture_resolver` | Resolves captures over the public surface | A bus is configured |
+| `data_export_worker` | Imports the exports | `RATATOSKR__DATA_EXPORT__ENABLED` |
+| `own_media_scheduler` | Syncs the own media | `RATATOSKR__OWN_MEDIA__ENABLED` |
+
+- A task that ends, fails or panics is down and starts again after 1 to 30 seconds. The other tasks and both listeners keep running, and the process does not exit.
+- `outbox` is down with `publish_failed` when the oldest unpublished row has failed three times, or has failed and is older than 300 seconds. It is up again after that row is published. An undeliverable row does not make it down.
+- A durable that is absent, or whose filter, ack policy or ack wait differs from what the service expects, keeps its consumer down. The service never creates one.
+- The relay takes its poll interval and its batch from `RATATOSKR__PUBLISHER__POLL_INTERVAL_MS` and `RATATOSKR__PUBLISHER__BATCH_SIZE`. Its other settings are the defaults of the crate, except that it deletes no row.
+
+## Why the relay deletes nothing
+
+The relay of the crate can delete each row some time after its publish. This service switches that off, for two reasons:
+
+- A removal must stay until Knowledge acknowledges it, because the service queues it again ([removal-acknowledgement.md](removal-acknowledgement.md)).
+- The row of a captured or updated fact is the record that the source was published and with which content. Later work reads it to choose between a captured fact, an updated fact and nothing.
+
+The service uses the relay of the crate and no relay of its own, because a repeat needs only one more statement: it clears `published_at`, and the relay publishes the row again. `outbox_upkeep` deletes what nothing reads any more, 7 days after its publish: the operation reports, and the removals that Knowledge applied. A refused removal stays for the operator.
 
 ## Stop
 
-- SIGTERM or SIGINT stops new work. The process finishes inside a configurable window, 10 seconds by default, closes the database pool, flushes telemetry and exits with 0.
-- A second signal does not extend the window. If a listener does not stop inside it, the exit code is 1.
+- SIGTERM or SIGINT makes readiness fail and stops new work. The listeners and the supervised tasks finish together inside a configurable window, 10 seconds by default. The process then closes the database pool, flushes telemetry and exits with 0.
+- A second signal does not extend the window. If a listener does not stop inside it, the exit code is 1. A task that does not stop is logged and ended.
 
 ## Broker identity
 
@@ -59,6 +82,8 @@ How the `ratatoskr-instagram` process takes its configuration, starts, reports i
 ## Files for the operator
 
 - `deploy/systemd/instagram.conf.example` sets every key that the capture flow needs: both listeners, the bus URL, the seed path `/etc/ratatoskr/instagram.nkey` under `RATATOSKR__BUS__NKEY_SEED_PATH`, and the public resolution keys with `ACCESS_TOKEN_PATH`. It names the database `ratatoskr` on port 5432 with the role `ratatoskr_instagram`. A test loads it through the configuration loader.
+- `deploy/systemd/ratatoskr-instagram.service` runs `/usr/local/bin/ratatoskr-instagram-archive` as the user `ratatoskr-instagram`, after `check-config`, as a part of `ratatoskr.target`. It reads `/etc/ratatoskr/instagram.conf` and writes its log to `/mnt/nvme/ratatoskr/logs/instagram.log`. The process can write only below `/mnt/nvme/ratatoskr/blobs/ratatoskr-instagram`, which only Data Export needs. The memory and CPU limits are starting values and are not measured.
+- `deploy/sysusers.d/ratatoskr-instagram.conf` declares that user.
 - `deploy/postgres/role.sql` creates that role without a password and without the superuser, createdb, createrole, replication and bypassrls rights. It grants `connect, create` on `ratatoskr` and revokes the `public` schema.
 
-Tests: `crates/instagram-archive/tests/config.rs`, `crates/instagram-archive/tests/telemetry.rs`, `services/instagram-archive/tests/admin.rs`, `services/instagram-archive/tests/boot.rs`, `services/instagram-archive/tests/inbox_prefix.rs`, `services/instagram-archive/tests/nats_transport.rs`.
+Tests: `crates/instagram-archive/tests/config.rs`, `crates/instagram-archive/tests/telemetry.rs`, `services/instagram-archive/tests/admin.rs`, `services/instagram-archive/tests/boot.rs`, `services/instagram-archive/tests/inbox_prefix.rs`, `services/instagram-archive/tests/nats_transport.rs`, `services/instagram-archive/tests/unit_file.rs`.

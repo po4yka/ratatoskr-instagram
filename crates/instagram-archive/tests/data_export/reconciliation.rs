@@ -3,8 +3,8 @@ use super::*;
 async fn assert_export_fact_identities_use_provider_id(test: &TestDatabase) {
     let fact_identities: Vec<(String, Uuid)> = sqlx::query_as(
         "select payload #>> '{payload,source,external_post_id}', aggregate_id
-         from instagram_archive.outbox_events
-         where event_type = 'social.source.captured.v1'
+         from instagram_archive.outbox
+         where subject = 'evt.social.source.captured.v1'
          order by payload #>> '{payload,source,external_post_id}'",
     )
     .fetch_all(test.database.pool())
@@ -59,7 +59,7 @@ async fn reconciliation_replay_is_idempotent_and_export_absence_is_non_destructi
             (select count(*) from instagram_archive.export_records where run_id = $1),
             (select count(*) from instagram_archive.media),
             (select count(*) from instagram_archive.raw_records),
-            (select count(*) from instagram_archive.outbox_events)",
+            (select count(*) from instagram_archive.outbox)",
     )
     .bind(run_id)
     .fetch_one(test.database.pool())
@@ -71,7 +71,7 @@ async fn reconciliation_replay_is_idempotent_and_export_absence_is_non_destructi
             (select count(*) from instagram_archive.export_records where run_id = $1),
             (select count(*) from instagram_archive.media),
             (select count(*) from instagram_archive.raw_records),
-            (select count(*) from instagram_archive.outbox_events)",
+            (select count(*) from instagram_archive.outbox)",
     )
     .bind(run_id)
     .fetch_one(test.database.pool())
@@ -96,8 +96,8 @@ async fn reconciliation_replay_is_idempotent_and_export_absence_is_non_destructi
         "select c.status,
                 (select count(*) from instagram_archive.local_source_removals r
                  where r.capture_id = c.capture_id),
-                (select count(*) from instagram_archive.outbox_events o
-                 where o.event_type = 'social.source.removed.v1')
+                (select count(*) from instagram_archive.outbox o
+                 where o.subject = 'evt.social.source.removed.v1')
          from instagram_archive.captures c where c.capture_id = $1",
     )
     .bind(absent_capture)
@@ -257,7 +257,7 @@ async fn ambiguous_identity_stays_conflicted_and_stronger_provenance_survives() 
         Some("provider_and_permalink_resolve_to_distinct_media")
     );
     let ambiguous_facts: i64 = sqlx::query_scalar(
-        "select count(*) from instagram_archive.outbox_events
+        "select count(*) from instagram_archive.outbox
          where payload #>> '{payload,source,external_post_id}' = 'AMBIG01'",
     )
     .fetch_one(test.database.pool())

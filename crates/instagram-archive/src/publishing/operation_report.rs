@@ -14,15 +14,12 @@ use uuid::Uuid;
 
 use super::{PRODUCER_NAME, PublishError, text_violation};
 
-/// The wire type of every report this module stores.
-pub(crate) const OPERATION_REPORTED_EVENT_TYPE: &str = "platform.operation.reported.v1";
-
 /// Appends one operation report to the outbox inside the caller's transaction.
 ///
 /// `capture_id` names the capture the operation belongs to; `None` is the one case where no
 /// capture exists, a command whose permalink this service cannot map, and the report then
-/// aggregates on the operation itself. The outbox correlation is the operation id and its
-/// causation is the command id, matching the envelope (`operation:<id>` / `command:<id>`).
+/// aggregates on the operation itself. The envelope correlates with
+/// the operation (`operation:<id>`) and names the command as its cause (`command:<id>`).
 ///
 /// # Errors
 ///
@@ -60,23 +57,7 @@ pub(crate) async fn append_operation_report(
     )
     .map_err(|error| text_violation(aggregate_id, error))?;
     let payload = canonical_value(&envelope, aggregate_id)?;
-    sqlx::query(
-        "insert into instagram_archive.outbox_events \
-         (event_id, event_type, aggregate_type, aggregate_id, payload, correlation_id, \
-          causation_id, occurred_at) \
-         values ($1, $2, $3, $4, $5, $6, $7, $8)",
-    )
-    .bind(event_id)
-    .bind(OPERATION_REPORTED_EVENT_TYPE)
-    .bind(aggregate_type)
-    .bind(aggregate_id)
-    .bind(payload)
-    .bind(operation_id)
-    .bind(command_id)
-    .bind(time::OffsetDateTime::now_utc())
-    .execute(&mut *transaction)
-    .await?;
-    Ok(event_id)
+    super::append_new(transaction, aggregate_type, aggregate_id, payload).await
 }
 
 /// Renders the envelope through its canonical form so the stored bytes are what a consumer

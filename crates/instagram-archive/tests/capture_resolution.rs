@@ -15,7 +15,9 @@ use ratatoskr_instagram_archive::capture_resolution::{
 };
 use ratatoskr_instagram_archive::permalink::CanonicalPermalink;
 use ratatoskr_instagram_archive::test_support::TestDatabase;
+use ratatoskr_instagram_archive::{BROWSER_CAPTURE_CONSUMER, BrowserCaptureHandler};
 use ratatoskr_instagram_archive::{PublicSurface, SurfaceOutcome, source_identity};
+use ratatoskr_service_runtime::{Disposition, InboxProcessor, Incoming, Processor as _};
 use serde_json::{Value, json};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
@@ -100,13 +102,17 @@ fn command(sequence: u8, permalink: &str) -> Vec<u8> {
 }
 
 async fn ingest(test: &TestDatabase, sequence: u8) {
-    test.database
-        .ingest_browser_capture_command(
-            "cmd.instagram.capture.requested.v1",
-            &command(sequence, PERMALINK),
-        )
-        .await
-        .expect("the command is accepted");
+    let processor = InboxProcessor::new(
+        test.database.pool().clone(),
+        test.database.inbox().expect("the inbox"),
+        BROWSER_CAPTURE_CONSUMER,
+        BrowserCaptureHandler,
+    );
+    let message = Incoming::new(
+        "cmd.instagram.capture.requested.v1",
+        command(sequence, PERMALINK),
+    );
+    assert_eq!(processor.process(&message).await, Disposition::Done);
 }
 
 async fn run(
@@ -123,9 +129,9 @@ async fn run(
 /// Every `platform.operation.reported.v1` payload except the queued ones, oldest first.
 async fn terminal_reports(test: &TestDatabase) -> Vec<Value> {
     sqlx::query_scalar(
-        "select payload from instagram_archive.outbox_events \
-         where event_type = 'platform.operation.reported.v1' \
-           and payload #>> '{payload,status}' <> 'queued' order by occurred_at, event_id",
+        "select payload from instagram_archive.outbox \
+         where subject = 'evt.platform.operation.reported.v1' \
+           and payload #>> '{payload,status}' <> 'queued' order by position",
     )
     .fetch_all(test.database.pool())
     .await
@@ -133,7 +139,7 @@ async fn terminal_reports(test: &TestDatabase) -> Vec<Value> {
 }
 
 async fn fact_count(test: &TestDatabase, event_type: &str) -> i64 {
-    sqlx::query_scalar("select count(*) from instagram_archive.outbox_events where event_type = $1")
+    sqlx::query_scalar("select count(*) from instagram_archive.outbox where subject = 'evt.' || $1")
         .bind(event_type)
         .fetch_one(test.database.pool())
         .await
@@ -208,8 +214,8 @@ async fn a_payload_resolves_the_capture_and_reports_success_once() {
         format!("social_source:{source}")
     );
     let fact_tenant: String = sqlx::query_scalar(
-        "select payload ->> 'tenant_id' from instagram_archive.outbox_events \
-         where event_type = 'social.source.captured.v1'",
+        "select payload ->> 'tenant_id' from instagram_archive.outbox \
+         where subject = 'evt.social.source.captured.v1'",
     )
     .fetch_one(test.database.pool())
     .await

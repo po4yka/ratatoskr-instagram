@@ -10,8 +10,8 @@
 mod item9;
 
 use std::collections::VecDeque;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use ratatoskr_event_envelope::EventEnvelope;
 use ratatoskr_identifiers::Extensions;
@@ -20,17 +20,17 @@ use ratatoskr_instagram_archive::permalink::CanonicalPermalink;
 use ratatoskr_instagram_archive::privacy_deletion::{
     DeletionRequest, DeletionStore, DeletionTarget,
 };
-use ratatoskr_instagram_archive::publishing::{
-    EventTransport, FactKind, PublishError, ResendPolicy, TransportError, run_once, source_identity,
-};
+use ratatoskr_instagram_archive::publishing::{FactKind, PublishError, source_identity};
 use ratatoskr_instagram_archive::resolution::{PublicSurface, ResolutionOutcome, SurfaceOutcome};
 use ratatoskr_instagram_archive::test_support::TestDatabase;
+use ratatoskr_service_runtime::{PublishError as RelayError, Publisher, Relay, RelaySettings};
 use ratatoskr_social_contracts::{
     AcquisitionMethod, CaptureCompleteness, RemovalReason, SavedAuthority,
     SocialSourceAnalysisCompleted, SocialSourceCaptured, SocialSourceRemoved, SocialSourceUpdated,
     UpstreamAvailability,
 };
 use time::OffsetDateTime;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 /// A synthetic, redacted oEmbed-style payload; no live call produced it.
@@ -124,9 +124,9 @@ async fn resolve_once(
 )]
 async fn read_facts(test: &TestDatabase, capture_id: Uuid) -> Vec<String> {
     let rows: Vec<(String,)> = sqlx::query_as(
-        "select payload->>'event_type' from instagram_archive.outbox_events \
+        "select payload->>'event_type' from instagram_archive.outbox \
          where aggregate_type = 'capture' and aggregate_id = $1 \
-         order by event_id",
+         order by position",
     )
     .bind(capture_id)
     .fetch_all(test.database.pool())
@@ -146,7 +146,7 @@ async fn decoded_captured_payload(
     capture_id: Uuid,
 ) -> (SocialSourceCaptured, String) {
     let row: (serde_json::Value,) = sqlx::query_as(
-        "select payload from instagram_archive.outbox_events \
+        "select payload from instagram_archive.outbox \
          where aggregate_type = 'capture' and aggregate_id = $1",
     )
     .bind(capture_id)
@@ -353,9 +353,9 @@ async fn deletion_observation_republishes_content_untouched() {
     assert_eq!(facts[1], "social.source.updated.v1");
 
     let row: (serde_json::Value,) = sqlx::query_as(
-        "select payload from instagram_archive.outbox_events \
+        "select payload from instagram_archive.outbox \
          where aggregate_type = 'capture' and aggregate_id = $1 \
-         order by event_id desc limit 1",
+         order by position desc limit 1",
     )
     .bind(capture_id)
     .fetch_one(test.database.pool())
@@ -530,8 +530,8 @@ async fn analysis_completion_links_matching_capture_once() {
     .expect("the linkage query answers");
     assert_eq!(links.0, 1, "one completion links exactly one capture");
     let inbox: (i64,) = sqlx::query_as(
-        "select count(*) from instagram_archive.inbox_events \
-         where consumer_name = 'ratatoskr-instagram-analysis'",
+        "select count(*) from instagram_archive.inbox \
+         where consumer = 'ratatoskr-instagram-analysis'",
     )
     .fetch_one(test.database.pool())
     .await
@@ -588,9 +588,9 @@ async fn tombstone_emits_removed_fact_once_and_blocks_late_completion() {
         ["social.source.captured.v1", "social.source.removed.v1"]
     );
     let removal: (serde_json::Value,) = sqlx::query_as(
-        "select payload from instagram_archive.outbox_events \
+        "select payload from instagram_archive.outbox \
          where aggregate_type = 'capture' and aggregate_id = $1 \
-         and event_type = 'social.source.removed.v1'",
+         and subject = 'evt.social.source.removed.v1'",
     )
     .bind(capture_id)
     .fetch_one(test.database.pool())
@@ -673,7 +673,7 @@ async fn note_never_reaches_the_wire() {
     resolve_once(&test, capture_id, &surface, OffsetDateTime::UNIX_EPOCH).await;
 
     let row: (serde_json::Value,) = sqlx::query_as(
-        "select payload from instagram_archive.outbox_events \
+        "select payload from instagram_archive.outbox \
          where aggregate_type = 'capture' and aggregate_id = $1",
     )
     .bind(capture_id)
@@ -722,29 +722,37 @@ async fn rollback_leaves_no_fact() {
     test.cleanup().await.expect("cleanup");
 }
 
-/// A carrier that records every attempt's bytes and fails the first N calls.
-struct FlakyTransport {
-    failures_first: std::sync::atomic::AtomicUsize,
-    attempts: Mutex<Vec<(Uuid, String)>>,
+/// The subject, the message id and the bytes of one attempt.
+type PublishAttempt = (String, String, Vec<u8>);
+
+/// A publisher that records the bytes of every attempt and fails the first.
+#[derive(Clone, Default)]
+struct FlakyPublisher(Arc<Mutex<Vec<PublishAttempt>>>);
+
+impl FlakyPublisher {
+    fn attempts(&self) -> std::sync::MutexGuard<'_, Vec<PublishAttempt>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 }
 
-impl EventTransport for FlakyTransport {
-    fn deliver(
+impl Publisher for FlakyPublisher {
+    fn publish(
         &self,
-        event_id: Uuid,
-        envelope_json: &str,
-    ) -> impl Future<Output = Result<(), TransportError>> {
-        // The attempt is logged before the outcome, so a failed attempt's
-        // bytes are still comparable with the successful redelivery.
-        let mut attempts = match self.attempts.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        attempts.push((event_id, envelope_json.to_owned()));
-        if self.failures_first.fetch_sub(1, Ordering::SeqCst) > 1 {
-            return std::future::ready(Err(TransportError::Transient("carrier down".to_owned())));
-        }
-        std::future::ready(Ok(()))
+        subject: &str,
+        message_id: &str,
+        payload: Vec<u8>,
+    ) -> impl Future<Output = Result<u64, RelayError>> + Send {
+        // The attempt is logged before the outcome, so a failed attempt's bytes are still
+        // comparable with the successful redelivery.
+        let mut attempts = self.attempts();
+        attempts.push((subject.to_owned(), message_id.to_owned(), payload));
+        std::future::ready(if attempts.len() == 1 {
+            Err(RelayError::Unacknowledged("carrier down".into()))
+        } else {
+            Ok(1)
+        })
     }
 }
 
@@ -762,50 +770,53 @@ async fn redelivery_is_byte_identical() {
     });
     resolve_once(&test, capture_id, &surface, OffsetDateTime::UNIX_EPOCH).await;
 
-    let transport = FlakyTransport {
-        failures_first: std::sync::atomic::AtomicUsize::new(2),
-        attempts: Mutex::new(Vec::new()),
-    };
+    let publisher = FlakyPublisher::default();
+    let relay = Relay::new(
+        test.database.pool().clone(),
+        test.database.outbox().expect("the outbox"),
+        publisher.clone(),
+        RelaySettings::default(),
+    );
+    let shutdown = CancellationToken::new();
 
-    let failed = run_once(test.database.pool(), &transport, 8, ResendPolicy::default())
+    let failed = relay
+        .pass(&shutdown)
         .await
         .expect("the failing pass completes");
     assert_eq!(
-        failed.delivered, 0,
+        (failed.published, failed.failed),
+        (0, 1),
         "nothing is marked published on failure"
     );
-    assert_eq!(failed.failed, 1);
 
     // The failed row waits out its backoff (XR-021 CONTRACTS.md S02 rule 3); let it elapse.
-    sqlx::query("update instagram_archive.outbox_events set next_attempt_at = now()")
+    sqlx::query("update instagram_archive.outbox set next_attempt_at = now()")
         .execute(test.database.pool())
         .await
         .expect("the backoff is elapsed");
 
-    let succeeded = run_once(test.database.pool(), &transport, 8, ResendPolicy::default())
+    let succeeded = relay
+        .pass(&shutdown)
         .await
         .expect("the recovering pass completes");
-    assert_eq!(succeeded.delivered, 1);
+    assert_eq!(succeeded.published, 1);
 
-    let attempts = {
-        let guard = match transport.attempts.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        guard.clone()
-    };
+    let attempts = publisher.attempts().clone();
     assert_eq!(attempts.len(), 2, "the fact was attempted exactly twice");
     assert_eq!(
         attempts[0], attempts[1],
         "a redelivery carries bytes identical to the first attempt"
     );
+    let envelope: serde_json::Value =
+        serde_json::from_slice(&attempts[0].2).expect("the bytes are an envelope");
+    assert_eq!(attempts[0].0, "evt.social.source.captured.v1");
+    assert_eq!(envelope["event_id"], attempts[0].1);
 
-    let unpublished: (i64,) = sqlx::query_as(
-        "select count(*) from instagram_archive.outbox_events where published_at is null",
-    )
-    .fetch_one(test.database.pool())
-    .await
-    .expect("depth query answers");
+    let unpublished: (i64,) =
+        sqlx::query_as("select count(*) from instagram_archive.outbox where published_at is null")
+            .fetch_one(test.database.pool())
+            .await
+            .expect("depth query answers");
     assert_eq!(
         unpublished.0, 0,
         "the recovered pass marks the row published"

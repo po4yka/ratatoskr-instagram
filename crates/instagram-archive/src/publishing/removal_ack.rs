@@ -4,13 +4,11 @@ use std::time::Duration;
 
 use uuid::Uuid;
 
-use super::pump::{EventTransport, record_transient_failure};
+/// The subject of the one fact Knowledge acknowledges: a removal is kept and queued again until the
+/// acknowledgement arrives.
+pub const REMOVAL_SUBJECT: &str = "evt.social.source.removed.v1";
 
-/// The one event type Knowledge acknowledges: a removal fact is kept and published again until
-/// the acknowledgement arrives.
-pub const REMOVAL_EVENT_TYPE: &str = "social.source.removed.v1";
-
-/// Counter of removals published again because Knowledge had not acknowledged them.
+/// Counter of removals queued again because Knowledge had not acknowledged them.
 pub const TOMBSTONE_RESENT_TOTAL: &str = "instagram_tombstone_resent_total";
 /// Counter of removals Knowledge refused.
 pub const TOMBSTONE_REFUSED_TOTAL: &str = "instagram_tombstone_refused_total";
@@ -74,110 +72,44 @@ pub struct UnacknowledgedRemovals {
     pub oldest_age_seconds: f64,
 }
 
-/// Arms a published removal for its first republish: `next_resend_at` becomes the publish time
-/// plus `policy.after`. Rows of every other event type get no schedule.
+/// Queues every published removal again whose wait for Knowledge is over, and returns how many.
+///
+/// The wait counts from the last publish and is the least of `policy.after * 2^resend_count` and
+/// `policy.cap`. Clearing `published_at` hands the row back to the relay, which publishes the stored
+/// bytes under the same message id. `enqueued_at` and the attempts start again, so the age of the
+/// oldest pending message stays the time that a message waits for the bus.
+///
+/// The exponent stops at 30, far beyond the point where the cap wins, so a removal that waits for
+/// years cannot overflow the arithmetic.
 ///
 /// # Errors
 ///
 /// [`sqlx::Error`] when the update fails.
-pub(super) async fn mark_published(
+pub async fn queue_due_removals(
     pool: &sqlx::PgPool,
-    event_id: Uuid,
     policy: ResendPolicy,
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "update instagram_archive.outbox_events \
-         set published_at = now(), \
-             next_resend_at = case when event_type = $2 \
-                                   then now() + make_interval(secs => $3) end \
-         where event_id = $1 and published_at is null",
+) -> Result<u64, sqlx::Error> {
+    let queued = sqlx::query(
+        "update instagram_archive.outbox \
+         set published_at = null, stream_sequence = null, last_error = null, \
+             attempt_count = 0, resend_count = resend_count + 1, \
+             enqueued_at = clock_timestamp(), next_attempt_at = clock_timestamp() \
+         where subject = $1 and acknowledged_at is null \
+           and published_at <= clock_timestamp() - make_interval(secs => \
+                 least($2::float8 * power(2::float8, least(resend_count, 30)::float8), \
+                       $3::float8))",
     )
-    .bind(event_id)
-    .bind(REMOVAL_EVENT_TYPE)
-    .bind(policy.after.as_secs_f64())
-    .execute(pool)
-    .await?;
-    Ok(())
-}
-
-/// Records one acknowledged republish of an unacknowledged removal: `resend_count` grows by one
-/// and `next_resend_at` becomes now plus the least of `policy.after * 2^resend_count` and
-/// `policy.cap`.
-///
-/// The exponent is clamped at 30, far beyond the point where the cap wins, so a removal that
-/// waits for years cannot overflow the arithmetic.
-async fn record_resend(
-    pool: &sqlx::PgPool,
-    event_id: Uuid,
-    policy: ResendPolicy,
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "update instagram_archive.outbox_events \
-         set resend_count = resend_count + 1, attempt_count = 0, last_error = null, \
-             next_resend_at = now() + make_interval(secs => \
-                 least($3::float8 * power(2::float8, least(resend_count, 30)::float8), \
-                       $4::float8)) \
-         where event_id = $1 and event_type = $2 and published_at is not null \
-           and acknowledged_at is null",
-    )
-    .bind(event_id)
-    .bind(REMOVAL_EVENT_TYPE)
+    .bind(REMOVAL_SUBJECT)
     .bind(policy.after.as_secs_f64())
     .bind(policy.cap.as_secs_f64())
     .execute(pool)
-    .await?;
-    Ok(())
-}
-
-/// What one resend phase did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(super) struct ResendReport {
-    /// Removals published again.
-    pub(super) resent: u32,
-    /// Republishes the transport refused; each backed off.
-    pub(super) failed: u32,
-}
-
-/// Publishes the stored bytes of every due, unacknowledged removal again, oldest due first, and
-/// schedules the next copy. Stops at the first refusal, as the fresh rows do; the refusal is
-/// backed off on `next_attempt_at` and leaves the resend schedule and `published_at` alone.
-pub(super) async fn resend_due<T: EventTransport>(
-    pool: &sqlx::PgPool,
-    transport: &T,
-    batch: u32,
-    policy: ResendPolicy,
-) -> Result<ResendReport, sqlx::Error> {
-    let due: Vec<(Uuid, serde_json::Value)> = sqlx::query_as(
-        "select event_id, payload from instagram_archive.outbox_events \
-         where event_type = $1 and published_at is not null and acknowledged_at is null \
-           and next_resend_at <= now() \
-           and (next_attempt_at is null or next_attempt_at <= now()) \
-         order by next_resend_at, event_id limit $2",
-    )
-    .bind(REMOVAL_EVENT_TYPE)
-    .bind(i32::try_from(batch).unwrap_or(i32::MAX))
-    .fetch_all(pool)
-    .await?;
-    let mut report = ResendReport::default();
-    for (event_id, payload) in due {
-        let body = serde_json::to_string(&payload)
-            .map_err(|error| sqlx::Error::Encode(Box::new(error)))?;
-        match transport.deliver(event_id, &body).await {
-            Ok(()) => {
-                record_resend(pool, event_id, policy).await?;
-                metrics::counter!(TOMBSTONE_RESENT_TOTAL).increment(1);
-                report.resent += 1;
-            }
-            Err(error) => {
-                tracing::warn!(event = %event_id, reason = %error, "a removal could not be published again");
-                // Backs off on `next_attempt_at`; the row stays published.
-                record_transient_failure(pool, event_id, &error).await?;
-                report.failed += 1;
-                break;
-            }
-        }
+    .await?
+    .rows_affected();
+    metrics::counter!(TOMBSTONE_RESENT_TOTAL).increment(queued);
+    if queued > 0 {
+        tracing::info!(queued, "unacknowledged removals are published again");
     }
-    Ok(report)
+    Ok(queued)
 }
 
 /// Records Knowledge's answer on the removal `event_id` of `tenant` (the wire form of the
@@ -190,22 +122,22 @@ pub(super) async fn resend_due<T: EventTransport>(
 ///
 /// [`sqlx::Error`] when the update fails.
 pub async fn acknowledge(
-    pool: &sqlx::PgPool,
+    connection: &mut sqlx::PgConnection,
     event_id: Uuid,
     tenant: &str,
     outcome: AckOutcome,
 ) -> Result<bool, sqlx::Error> {
     let changed = sqlx::query(
-        "update instagram_archive.outbox_events \
+        "update instagram_archive.outbox \
          set acknowledged_at = now(), ack_outcome = $4 \
-         where event_id = $1 and event_type = $2 and payload ->> 'tenant_id' = $3 \
+         where message_id = $1 and subject = $2 and payload ->> 'tenant_id' = $3 \
            and acknowledged_at is null",
     )
     .bind(event_id)
-    .bind(REMOVAL_EVENT_TYPE)
+    .bind(REMOVAL_SUBJECT)
     .bind(tenant)
     .bind(outcome.as_str())
-    .execute(pool)
+    .execute(connection)
     .await?;
     Ok(changed.rows_affected() == 1)
 }
@@ -219,25 +151,16 @@ pub async fn unacknowledged_removals(
     pool: &sqlx::PgPool,
 ) -> Result<UnacknowledgedRemovals, sqlx::Error> {
     let (count, oldest_age_seconds): (i64, f64) = sqlx::query_as(
-        "select count(*), coalesce(extract(epoch from now() - min(occurred_at)), 0)::float8 \
-         from instagram_archive.outbox_events \
-         where event_type = $1 and acknowledged_at is null",
+        "select count(*), coalesce(extract(epoch from \
+                now() - min((payload ->> 'occurred_at')::timestamptz)), 0)::float8 \
+         from instagram_archive.outbox \
+         where subject = $1 and acknowledged_at is null",
     )
-    .bind(REMOVAL_EVENT_TYPE)
+    .bind(REMOVAL_SUBJECT)
     .fetch_one(pool)
     .await?;
     Ok(UnacknowledgedRemovals {
         count,
         oldest_age_seconds,
     })
-}
-
-/// Sets the two gauges that tell an operator Knowledge has not answered. They never feed
-/// readiness: a Knowledge outage must not make the service unready.
-pub(super) async fn refresh_gauges(pool: &sqlx::PgPool) -> Result<(), sqlx::Error> {
-    let waiting = unacknowledged_removals(pool).await?;
-    let count = u32::try_from(waiting.count).map_or(f64::from(u32::MAX), f64::from);
-    metrics::gauge!(UNACKNOWLEDGED_TOMBSTONES).set(count);
-    metrics::gauge!(OLDEST_UNACKNOWLEDGED_TOMBSTONE_AGE_SECONDS).set(waiting.oldest_age_seconds);
-    Ok(())
 }
