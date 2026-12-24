@@ -86,6 +86,7 @@ async fn submitted(database: &Database, owner: Uuid) -> Uuid {
             user_ref: owner,
             url: REEL_PERMALINK.to_owned(),
             captured_at: OffsetDateTime::UNIX_EPOCH,
+            issued_at: OffsetDateTime::UNIX_EPOCH,
             client_source: ClientSource::BrowserExtension,
             note: None,
             client_idempotency_key: None,

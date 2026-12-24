@@ -58,6 +58,7 @@ async fn capture(database: &Database, owner: Uuid, path: &str, offset_seconds: i
             user_ref: owner,
             url: format!("https://www.instagram.com/{path}/"),
             captured_at: at(offset_seconds),
+            issued_at: at(offset_seconds),
             client_source: ClientSource::BrowserExtension,
             note: Some("a private note".to_owned()),
             client_idempotency_key: None,

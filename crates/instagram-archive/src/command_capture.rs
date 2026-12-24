@@ -2,7 +2,7 @@
 //! link that the user sent.
 
 use ratatoskr_event_envelope::CommandEnvelope;
-use ratatoskr_identifiers::{ContentDigest, OperationId};
+use ratatoskr_identifiers::{ContentDigest, OperationId, WireTimestamp};
 use ratatoskr_service_runtime::{BoxError, Handler, Incoming, Outcome};
 use ratatoskr_social_contracts::{
     AcquisitionMethod, SavedAuthority, SocialCaptureProvider, SocialCaptureRequested,
@@ -33,6 +33,8 @@ pub struct BrowserCaptureCommand {
     pub original_permalink: String,
     /// The moment of the capture: by the clock of the extension, or of Platform for a sent link.
     pub captured_at: OffsetDateTime,
+    /// The moment at which Platform issued the command.
+    pub issued_at: OffsetDateTime,
     /// The stable Platform intent digest, retained only for correlation.
     pub idempotency_key: ContentDigest,
     /// The explicitly declared client source.
@@ -90,7 +92,7 @@ pub enum BrowserCaptureIngested {
     /// The command preserved or reused one explicit capture.
     Preserved(CaptureSubmission),
     /// The command named an operation and an owner but a permalink this
-    /// service cannot map; the operation received a terminal failure report.
+    /// service cannot map, or a post removed since; the operation received a terminal failure report.
     Rejected,
 }
 
@@ -126,11 +128,8 @@ pub fn decode_browser_capture_command(
     let owner = envelope
         .tenant_id
         .ok_or(CommandCaptureError::MissingOwner)?;
-    let captured_at = OffsetDateTime::parse(
-        &payload.captured_at.to_wire(),
-        &time::format_description::well_known::Rfc3339,
-    )
-    .map_err(|_| CommandCaptureError::InvalidCapturedAt)?;
+    let captured_at = instant(payload.captured_at).ok_or(CommandCaptureError::InvalidCapturedAt)?;
+    let issued_at = instant(envelope.issued_at).ok_or(CommandCaptureError::InvalidEnvelope)?;
 
     Ok(BrowserCaptureCommand {
         command_id: envelope.command_id.0,
@@ -138,9 +137,18 @@ pub fn decode_browser_capture_command(
         operation_id: payload.operation_id.0,
         original_permalink: payload.original_permalink.as_str().to_owned(),
         captured_at,
+        issued_at,
         idempotency_key: payload.idempotency_key,
         client_source,
     })
+}
+
+fn instant(wire: WireTimestamp) -> Option<OffsetDateTime> {
+    OffsetDateTime::parse(
+        &wire.to_wire(),
+        &time::format_description::well_known::Rfc3339,
+    )
+    .ok()
 }
 
 /// Persists one validated Instagram browser-capture command in the caller's transaction.
@@ -161,16 +169,17 @@ pub async fn apply_browser_capture_command(
         user_ref: command.user_ref,
         url: command.original_permalink.clone(),
         captured_at: command.captured_at,
+        issued_at: command.issued_at,
         client_source: command.client_source,
         note: None,
         client_idempotency_key: Some(command.idempotency_key.hex.to_string()),
     };
     let submission = match submit_capture_in_transaction(transaction, &request).await {
         Ok(submission) => submission,
-        // The command names an operation and an owner but a permalink this service cannot
-        // map. Dropping it silently would leave the operation open until Platform's stale
+        // The command names an operation and an owner, but a permalink this service cannot
+        // map or a post that the owner removed since. Dropping it silently would leave the operation open until Platform's stale
         // reaper, so it is answered with a terminal report (S10 CD2).
-        Err(CaptureError::InvalidUrl(_)) => {
+        Err(CaptureError::InvalidUrl(_) | CaptureError::RemovedSince) => {
             let report = unavailable_report(
                 OperationId(command.operation_id),
                 SourceUnavailability::Inaccessible,
