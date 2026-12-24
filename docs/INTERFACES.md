@@ -8,7 +8,6 @@ The loopback product listener implements:
 - `POST /v1/accounts/instagram/oauth/complete` with `user_ref` and a one-time Platform `relay_id`;
 - `POST /v1/accounts/instagram/{account_id}/refresh` and `/revoke` with `user_ref`;
 - `GET /v1/accounts/instagram/{account_id}/capabilities?user_ref=...`;
-- `POST /v1/captures`, the explicit-capture intake;
 - `POST /v1/data-exports` with exact `application/zip` and an owner-bound bearer credential;
 - `GET /v1/data-exports/{run_id}` with the same owner credential;
 - the read routes under `/v1/instagram`, for the user that Edge names in `x-ratatoskr-user-id`
