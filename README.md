@@ -1,6 +1,6 @@
 # Ratatoskr Instagram
 
-`ratatoskr-instagram` is the Instagram account and capture bounded context for Ratatoskr. It combines official account access where available with explicit user-initiated captures, public oEmbed resolution, and versioned Data Export imports.
+`ratatoskr-instagram` is the Instagram account and capture bounded context for Ratatoskr. The product offers two things: capture of a public post or reel by its link, resolved through public oEmbed, and import of an Instagram Data Export. The code also holds a connection to an official account and a sync of its own media. The product does not offer them, and both are disabled by default.
 
 > **Status:** implementation plan items 1–9 are complete. Media-byte retention, blob cleanup, privacy deletion and recent-capture re-resolution are tested library capabilities that the service does not start yet; their configuration sections, and parser reprocessing mutation through the operator CLI, are disabled by default and require finite reviewed budgets. Data Export accepts owner-authenticated ZIP uploads, preserves the exact archive through a BlobRef, advances a durable bounded import worker, and returns an owner-scoped completeness report. Its first parser and reprocessing reports are proved against synthetic/redacted fixtures only; compatibility with a real owner export is not yet verified.
 
@@ -21,12 +21,10 @@ Instagram does not provide Ratatoskr with an authoritative API for a personal us
 
 ### Official account lane
 
-For supported professional accounts, the connector may manage:
+The product does not offer this lane: no client starts it, and it is disabled by default. For supported professional accounts, the code covers:
 
 - Instagram account identity;
-- officially available own-media metadata;
-- captions and publication metadata;
-- comments, publishing, or other capabilities only when explicitly enabled and supported;
+- own-media metadata, captions and publication metadata;
 - token lifecycle, scopes, reauthorization, and audit.
 
 ### Explicit capture lane
@@ -49,17 +47,15 @@ A captured item represents **"the user saved this to Ratatoskr"**, not proof tha
 
 ## Core responsibilities
 
-- official Instagram account connection for supported account types;
-- encrypted provider credential lifecycle;
-- own-media synchronization where officially available;
 - explicit URL capture resolution;
-- public post/reel/profile oEmbed normalization;
+- public post/reel oEmbed normalization;
 - user notes and capture provenance;
 - imported Instagram Data Export snapshots;
 - media and attachment blob references;
 - upstream availability state;
 - normalized social-source events;
-- provider-specific raw evidence and parser versioning.
+- provider-specific raw evidence and parser versioning;
+- official account connection, credentials and own-media sync, which exist in code and are not offered.
 
 It does not run hidden browser login automation, scrape a user's private Saved feed, store passwords or session cookies, or perform LLM analysis.
 
@@ -305,6 +301,8 @@ prove complete account history/native Saved membership, or archive referenced me
 
 ## Official account connection
 
+The product does not offer the connection or the own-media sync. This section describes the code.
+
 Provider credentials are owned only by this service. Requirements:
 
 - OAuth state and callback binding;
@@ -471,7 +469,7 @@ not a database migration or legacy import.
 4. Publish normalized social-source events. **Complete.**
 5. Integrate Android/iOS Share Extensions and the browser extension.
 6. Add safe versioned Data Export import. **Complete for the admitted synthetic fixture grammar.**
-7. Add supported professional-account OAuth and own-media synchronization. **Complete.**
+7. Add supported professional-account OAuth and own-media synchronization. **Code complete, not offered.**
 8. Integrate linked documents with Extractor and analysis with Knowledge.
 9. Add bounded media policy, privacy deletion, recent-capture re-resolution, and restartable parser reprocessing. **Library complete; only parser reprocessing has an operator command.**
 
@@ -484,5 +482,7 @@ not a database migration or legacy import.
 The host runs one PostgreSQL database, `ratatoskr`, and every service connects to it as its own role. Provision this service in this order: Platform's `01-database-and-roles.sql`, the first Edge start, Platform's `02-grants.sql`, then `deploy/postgres/role.sql` of this repository as a PostgreSQL administrator (it creates `ratatoskr_instagram` without a password, with `connect` and `create` on `ratatoskr`; set the password with `\password ratatoskr_instagram`), then the nkey seed at `/etc/ratatoskr/instagram.nkey`, the Meta access token file, `/etc/ratatoskr/instagram.conf` from `deploy/systemd/instagram.conf.example`, and the public key of the Instagram stanza in the NATS `authorization.users` list. The service creates its `instagram_archive` schema from `schema.sql` at start. `compose.yaml` keeps its own development database, which is a development convenience.
 
 ## Project status
+
+Offered: capture by link and Data Export import. Not offered: the official account connection and the own-media sync, which stay in code, disabled by default.
 
 The process foundation, explicit capture, public resolution, SocialSource outbox, official account connection/capability lifecycle, supported own-media synchronization, synthetic-fixture-backed Data Export intake, and the item-9 lifecycle controls are implemented and gated locally. The service binary runs the browser-command consumer, the outbox relay, the deletion-acknowledgement consumer and the capture resolver, and optionally the OAuth runtime, the own-media scheduler and the Data Export worker. Nothing in it starts media retention, blob deletion, privacy deletion, scheduled re-resolution or Knowledge completion linkage yet. Real-export parser compatibility, live provider validation, legacy monolith cutover, and separately approved provider writes remain future work. `DEVELOPMENT.md` records the exact local and CI gate commands.

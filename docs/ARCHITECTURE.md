@@ -8,7 +8,7 @@
 
 The service has two distinct lanes:
 
-1. **Official account lane** — user-authorized access to capabilities available to the connected account type.
+1. **Official account lane** — user-authorized access to capabilities available to the connected account type. The product does not offer it: the code exists and is disabled by default.
 2. **Explicit capture lane** — user-initiated saves from mobile Share Extensions, browser extension, or imports. Telegram capture needs an acquisition method in the shared contract first.
 
 The service also supports safe, versioned imports of official user Data Export archives.
@@ -136,6 +136,8 @@ It does not prove:
 - that a later missing item was intentionally deleted by the author.
 
 ## 6. Official account lane
+
+The product does not offer this lane. Capture by link and Data Export import are what it offers. This section describes the code, which is disabled by default.
 
 ### 6.1. Capability-driven connection
 
@@ -575,7 +577,6 @@ Metrics avoid raw URLs, handles, captions, or media identifiers as unbounded lab
 - mobile/browser explicit capture;
 - public resolution and SocialSource indexing;
 - unavailable capture displayed truthfully;
-- official account sync under capability checks;
 - Data Export import and completeness report;
 - search in Knowledge without exposing provider credentials.
 
@@ -586,7 +587,7 @@ Runtime roles may include:
 ```text
 OAuth/internal command handlers
 explicit capture resolver
-account sync consumer
+account sync scheduler (not offered, disabled by default)
 Data Export import worker
 revalidation worker
 ```

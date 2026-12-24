@@ -2,6 +2,8 @@
 
 ## Goals
 
+Goals 1 and 2 exist in code, disabled by default. The product does not offer them.
+
 1. Connect supported professional accounts through official OAuth/capabilities.
 2. Archive own accessible media/account records when permitted.
 3. Accept explicit user captures from mobile/browser clients.

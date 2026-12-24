@@ -16,7 +16,7 @@ The loopback product listener implements:
 
 All but the read routes are internal loopback commands, not a public callback surface. Authorization codes, OAuth
 state, and tokens are never accepted in command bodies. Own-media sync is a service-local scheduled
-operation with no HTTP command. Data Export receipt returns `202` for a new immutable run and `200`
+operation with no HTTP command. The product offers neither the account commands nor the sync. Data Export receipt returns `202` for a new immutable run and `200`
 for an exact same-owner replay; status/report responses are `Cache-Control: no-store`, and unknown
 or other-owner run ids both return the same typed `404`.
 
@@ -29,7 +29,7 @@ and disabled by default.
 
 ## Outbound
 
-The official-account adapter calls Meta's fixed Instagram Login HTTPS endpoints and claims the
+The official-account adapter, which the product does not offer, calls Meta's fixed Instagram Login HTTPS endpoints and claims the
 audience-bound callback relay from Platform. Provider credentials remain local. The own-media
 adapter calls only the connected account's versioned `/media` edge with a bearer header, fixed
 non-ephemeral fields, and an optional opaque continuation. Accepted completions append normalized

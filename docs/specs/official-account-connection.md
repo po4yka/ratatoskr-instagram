@@ -1,6 +1,6 @@
 # Official account connection
 
-How an owner connects an Instagram professional account through the official Instagram Login flow, and how the service keeps, refreshes and revokes that connection. Platform calls these routes for the owner. The lane is disabled by default. [capability-model.md](capability-model.md) says what a connected account can do.
+How an owner connects an Instagram professional account through the official Instagram Login flow, and how the service keeps, refreshes and revokes that connection. The routes are made for Platform, which does not call them today. The product does not offer the lane, and it is disabled by default. [capability-model.md](capability-model.md) says what a connected account can do.
 
 ## Authorization
 
