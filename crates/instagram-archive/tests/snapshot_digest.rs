@@ -46,7 +46,7 @@ async fn submitted(database: &Database, owner: Uuid, text: &str, at: i64) -> Uui
             user_ref: owner,
             url: REEL_PERMALINK.to_owned(),
             captured_at: after_epoch(at),
-            issued_at: OffsetDateTime::UNIX_EPOCH,
+            issued_at: after_epoch(at),
             client_source: ClientSource::BrowserExtension,
             text: StatedText::new(text),
             note: None,

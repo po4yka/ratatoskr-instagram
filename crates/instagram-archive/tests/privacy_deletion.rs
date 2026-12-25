@@ -226,7 +226,7 @@ async fn deleting_a_capture_commits_complete_erasure_audit_and_one_removal() {
     .expect("analysis link stores");
     sqlx::query(
         "insert into instagram_archive.capture_texts \
-         (capture_id, text_hash, body, captured_at, received_at) \
+         (capture_id, text_hash, body, captured_at, issued_at) \
          values ($1, $2, 'private caption', now(), now())",
     )
     .bind(capture_id)

@@ -42,7 +42,7 @@ Which source facts the service publishes, what they contain, and how the outbox 
 - A capture without a text also has the warning `social.source.text_not_captured`.
 - The text of a Data Export fact is the caption that the export holds, or nothing.
 - The upstream availability of a capture is always `available`. It means that the user had the post in front of them or its link in hand at `captured_at`. The service sends no request to Instagram or Meta, so it is not a statement about the post after that time. The contract has no value for "not known".
-- `captured_at` of a capture fact is the newer of the time of the capture and the time of its current text. In a fact of a Data Export it is the time at which the service received the newest archive that names the post, not the time at which the user saved it on Instagram.
+- `captured_at` of a capture fact is the time of its current text, or the time of the capture when no text is known. It can be the clock of a browser, so it can be earlier than the one of an older fact. The order of the facts is the one of their `event_id`. In a fact of a Data Export it is the time at which the service received the newest archive that names the post, not the time at which the user saved it on Instagram.
 - The capture note and other private capture data never appear in a payload, a header or a log line.
 
 ## Content digest

@@ -4,7 +4,7 @@ Required tests:
 
 - URL classification/canonicalization and malicious URL cases.
 - Explicit Share/Browser capture idempotency and provenance.
-- Captured text: hand-over to Knowledge, newest wins, history, no loss by a link, one owner only, removal.
+- Captured text: hand-over to Knowledge, the newest command of Platform wins, history, no loss by a link, one owner only, removal.
 - Safe Data Export import: ZIP slip/absolute/backslash/duplicate/symlink/encrypted/unsupported/truncated
   inputs, exact count/size/ratio limits, 256-case property runs, deterministic parser output,
   unknown evidence, replay-safe reconciliation, exact completeness math, owner isolation, and

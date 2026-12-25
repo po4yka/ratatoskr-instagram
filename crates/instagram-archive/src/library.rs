@@ -286,7 +286,7 @@ macro_rules! post_query {
              left join lateral (
                  select body, captured_at from instagram_archive.capture_texts
                  where capture_id = p.capture_id
-                 order by captured_at desc, received_at desc limit 1) t on true
+                 order by issued_at desc, text_hash desc limit 1) t on true
              left join instagram_archive.export_posts e on e.source_id = p.source_id ",
             $rest
         )

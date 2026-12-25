@@ -33,13 +33,19 @@ fn command_at(sequence: u8, permalink: &str, captured_at: &str, issued_at: &str)
     build(sequence, permalink, captured_at, issued_at, &json!({}))
 }
 
-/// A command of the extension with the text of the open post.
+/// A command of the extension with the text of the open post. Platform issued it `sequence` minutes
+/// after noon.
 fn with_text(sequence: u8, text: &str, captured_at: &str) -> Vec<u8> {
+    let issued_at = format!("2026-08-27T12:{sequence:02}:00Z");
+    issued_with_text(sequence, text, captured_at, &issued_at)
+}
+
+fn issued_with_text(sequence: u8, text: &str, captured_at: &str, issued_at: &str) -> Vec<u8> {
     build(
         sequence,
         PERMALINK,
         captured_at,
-        "2026-08-27T12:00:00Z",
+        issued_at,
         &json!({ "text": text }),
     )
 }
@@ -274,73 +280,113 @@ async fn the_same_text_again_hands_the_new_operation_over_with_the_same_digest()
     cleanup(test).await;
 }
 
+/// The text of the one post, as the read route shows it, and the time beside it.
+async fn shown(test: &TestDatabase) -> (Option<String>, Option<String>) {
+    let owner = Uuid::parse_str(USER_ID).expect("a fixed owner");
+    let post = test
+        .database
+        .post(owner, source_identity(owner, PERMALINK))
+        .await
+        .expect("the archive answers")
+        .expect("the post is listed");
+    let observed_at = post.facts.availability.observed_at;
+    (
+        post.text,
+        observed_at.map(ratatoskr_identifiers::WireTimestamp::to_wire),
+    )
+}
+
 #[tokio::test]
-async fn the_newest_text_wins_and_an_older_one_is_history() {
+async fn a_clock_that_is_ahead_does_not_hide_a_later_text() {
     let test = TestDatabase::create().await.expect("a disposable database");
-    deliver(
-        &test,
-        with_text(1, "the first text", "2026-08-27T11:00:00Z"),
-    )
-    .await;
-    deliver(
-        &test,
-        with_text(2, "the edited text", "2026-08-27T13:00:00Z"),
-    )
-    .await;
-    deliver(
-        &test,
-        with_text(3, "a text between", "2026-08-27T12:00:00Z"),
-    )
-    .await;
+    let ahead = "2026-08-28T12:01:00Z";
+    deliver(&test, with_text(1, "the first text", ahead)).await;
+    let right = "2026-08-27T12:02:00Z";
+    deliver(&test, with_text(2, "the edited text", right)).await;
 
     let facts = facts(&test).await;
     let all: Vec<_> = facts.iter().map(said).collect();
     assert_eq!(
         all,
         [
-            (
-                CAPTURED,
-                Some("the first text"),
-                "2026-08-27T11:00:00Z",
-                FIRST
-            ),
-            (
-                UPDATED,
-                Some("the edited text"),
-                "2026-08-27T13:00:00Z",
-                SECOND
-            ),
-            (
-                UPDATED,
-                Some("the edited text"),
-                "2026-08-27T13:00:00Z",
-                THIRD
-            ),
+            (CAPTURED, Some("the first text"), ahead, FIRST),
+            (UPDATED, Some("the edited text"), right, SECOND),
         ]
     );
     assert_ne!(digest(&facts[0]), digest(&facts[1]));
-    let kept: Vec<String> =
-        sqlx::query_scalar("select body from instagram_archive.capture_texts order by captured_at")
-            .fetch_all(test.database.pool())
-            .await
-            .expect("the texts are readable");
     assert_eq!(
-        kept,
-        ["the first text", "a text between", "the edited text"]
+        shown(&test).await,
+        (Some("the edited text".to_owned()), Some(right.to_owned()))
     );
     cleanup(test).await;
 }
 
 #[tokio::test]
+async fn an_older_command_that_arrives_late_is_history() {
+    let test = TestDatabase::create().await.expect("a disposable database");
+    let at = "2026-08-27T12:02:00Z";
+    deliver(&test, with_text(2, "the newer text", at)).await;
+    // By the clock of its browser it is the newer one.
+    let late = with_text(1, "a text that waited", "2026-08-27T13:00:00Z");
+    deliver(&test, late).await;
+
+    let last = facts(&test).await.pop().expect("a fact");
+    assert_eq!(said(&last), (UPDATED, Some("the newer text"), at, FIRST));
+    assert_eq!(shown(&test).await.0.as_deref(), Some("the newer text"));
+    let kept: Vec<String> =
+        sqlx::query_scalar("select body from instagram_archive.capture_texts order by body")
+            .fetch_all(test.database.pool())
+            .await
+            .expect("the texts are readable");
+    assert_eq!(kept, ["a text that waited", "the newer text"]);
+    cleanup(test).await;
+}
+
+/// A late command cannot take the time of a text back either.
+#[tokio::test]
+async fn a_known_text_keeps_the_time_of_its_newest_command() {
+    let test = TestDatabase::create().await.expect("a disposable database");
+    let at = "2026-08-27T12:00:00Z";
+    deliver(&test, with_text(3, "one", at)).await;
+    deliver(&test, with_text(1, "one", "2026-08-27T13:00:00Z")).await;
+    deliver(&test, with_text(2, "two", "2026-08-27T14:00:00Z")).await;
+    assert_eq!(
+        shown(&test).await,
+        (Some("one".to_owned()), Some(at.to_owned()))
+    );
+    cleanup(test).await;
+}
+
+#[tokio::test]
+async fn two_texts_of_one_time_have_a_fixed_order() {
+    let mut winners = Vec::new();
+    for [first, second] in [["one", "two"], ["two", "one"]] {
+        let test = TestDatabase::create().await.expect("a disposable database");
+        let at = "2026-08-27T12:00:00Z";
+        deliver(&test, issued_with_text(1, first, at, at)).await;
+        deliver(&test, issued_with_text(2, second, at, at)).await;
+        winners.push(shown(&test).await);
+        cleanup(test).await;
+    }
+    assert_eq!(winners[0], winners[1]);
+}
+
+#[tokio::test]
 async fn a_text_that_returns_is_the_newest_again() {
     let test = TestDatabase::create().await.expect("a disposable database");
-    deliver(&test, with_text(1, "original", "2026-08-27T11:00:00Z")).await;
+    // Three devices, whose clocks tell the opposite order.
+    deliver(&test, with_text(1, "original", "2026-08-27T13:00:00Z")).await;
     deliver(&test, with_text(2, "edited", "2026-08-27T12:00:00Z")).await;
-    deliver(&test, with_text(3, "original", "2026-08-27T13:00:00Z")).await;
+    deliver(&test, with_text(3, "original", "2026-08-27T11:00:00Z")).await;
+    let edited = facts(&test).await.swap_remove(1);
+    assert_eq!(
+        said(&edited),
+        (UPDATED, Some("edited"), "2026-08-27T12:00:00Z", SECOND)
+    );
     let last = facts(&test).await.pop().expect("a fact");
     assert_eq!(
         said(&last),
-        (UPDATED, Some("original"), "2026-08-27T13:00:00Z", THIRD)
+        (UPDATED, Some("original"), "2026-08-27T11:00:00Z", THIRD)
     );
     cleanup(test).await;
 }
@@ -390,7 +436,10 @@ async fn a_text_can_be_added_to_a_saved_link() {
     deliver(&test, with_text(2, "added later", "2026-08-27T11:58:00Z")).await;
 
     let last = facts(&test).await.pop().expect("a fact");
-    assert_eq!(said(&last), (UPDATED, Some("added later"), at, SECOND));
+    assert_eq!(
+        said(&last),
+        (UPDATED, Some("added later"), "2026-08-27T11:58:00Z", SECOND)
+    );
     assert_eq!(
         last.pointer("/payload/source/acquisition"),
         Some(&json!("browser_extension")),

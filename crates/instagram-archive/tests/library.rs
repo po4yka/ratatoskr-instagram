@@ -26,7 +26,7 @@ const FILL: &str = "
            captured_at
     from instagram_archive.captures;
     insert into instagram_archive.capture_texts
-        (capture_id, text_hash, body, captured_at, received_at)
+        (capture_id, text_hash, body, captured_at, issued_at)
     select capture_id, sha256(capture_id::text::bytea), 'synthetic', captured_at, captured_at
     from instagram_archive.captures;
     insert into instagram_archive.export_snapshots
