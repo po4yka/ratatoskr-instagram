@@ -180,12 +180,7 @@ fn synthetic_secrets_never_appear_in_logs_metrics_audit_usage_or_http_errors() {
 fn lifecycle_metrics_cover_bounded_outcomes_without_sensitive_labels() {
     let source = include_str!("../src/telemetry.rs");
     let required = [
-        "instagram_media_admission_total",
         "instagram_deletion_operations_total",
-        "instagram_blob_deletion_attempts_total",
-        "instagram_blob_deletion_pending",
-        "instagram_reresolution_attempts_total",
-        "instagram_reresolution_duration_seconds",
         "instagram_export_reprocessing_total",
         "instagram_export_reprocessing_duration_seconds",
     ];

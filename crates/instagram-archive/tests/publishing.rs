@@ -1,78 +1,34 @@
 //! Social-source publishing contract against disposable archive databases:
-//! one truthful captured fact per first preservation, updated facts on
-//! changed records, nothing for unavailable outcomes, notes that never reach
-//! the wire, transactional appends, and byte-identical redelivery.
+//! one truthful captured fact per capture, notes that never reach the wire,
+//! transactional appends, and byte-identical redelivery. `capture_text.rs` covers
+//! the text.
 //!
-//! The surface seam is replayed from committed fixtures; no test makes a live
-//! call. A missing database server is a failure, never a skip.
+//! A missing database server is a failure, never a skip.
 
 #[path = "publishing/item9.rs"]
 mod item9;
 
-use std::collections::VecDeque;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ratatoskr_event_envelope::EventEnvelope;
 use ratatoskr_identifiers::Extensions;
 use ratatoskr_instagram_archive::capture::{CaptureRequest, CaptureSubmission, ClientSource};
-use ratatoskr_instagram_archive::permalink::CanonicalPermalink;
 use ratatoskr_instagram_archive::privacy_deletion::{
     DeletionRequest, DeletionStore, DeletionTarget,
 };
 use ratatoskr_instagram_archive::publishing::{FactKind, PublishError, source_identity};
-use ratatoskr_instagram_archive::resolution::{PublicSurface, ResolutionOutcome, SurfaceOutcome};
 use ratatoskr_instagram_archive::test_support::TestDatabase;
 use ratatoskr_service_runtime::{PublishError as RelayError, Publisher, Relay, RelaySettings};
 use ratatoskr_social_contracts::{
     AcquisitionMethod, CaptureCompleteness, RemovalReason, SavedAuthority,
-    SocialSourceAnalysisCompleted, SocialSourceCaptured, SocialSourceRemoved, SocialSourceUpdated,
-    UpstreamAvailability,
+    SocialSourceAnalysisCompleted, SocialSourceCaptured, SocialSourceRemoved, UpstreamAvailability,
 };
 use time::OffsetDateTime;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-/// A synthetic, redacted oEmbed-style payload; no live call produced it.
-const REEL_FIXTURE: &str = include_str!("fixtures/oembed/reel_public.json");
-
-/// A later synthetic answer for the same permalink, changed upstream.
-const REEL_FIXTURE_UPDATED: &str = include_str!("fixtures/oembed/reel_public_updated.json");
-
 /// The canonical reel permalink the fixtures document.
 const REEL_PERMALINK: &str = "https://www.instagram.com/reel/Csynthetic1/";
-
-/// A surface that replays scripted outcomes and counts its fetches.
-#[derive(Debug)]
-struct FakePublicSurface {
-    script: Mutex<VecDeque<SurfaceOutcome>>,
-    fetches: AtomicUsize,
-}
-
-impl FakePublicSurface {
-    fn answering(outcome: SurfaceOutcome) -> Self {
-        Self {
-            script: Mutex::new(VecDeque::from(vec![outcome])),
-            fetches: AtomicUsize::new(0),
-        }
-    }
-}
-
-impl PublicSurface for FakePublicSurface {
-    #[expect(
-        clippy::expect_used,
-        reason = "test fake: a poisoned script lock cannot be recovered"
-    )]
-    fn fetch(&self, _permalink: &CanonicalPermalink) -> impl Future<Output = SurfaceOutcome> {
-        self.fetches.fetch_add(1, Ordering::Relaxed);
-        let script = self.script.lock().expect("script lock");
-        let outcome = script
-            .front()
-            .expect("the script was checked non-empty")
-            .clone();
-        std::future::ready(outcome)
-    }
-}
 
 /// Submits one accepted capture through the real intake path.
 #[expect(
@@ -91,6 +47,7 @@ async fn submitted_capture(
             captured_at: OffsetDateTime::UNIX_EPOCH,
             issued_at: OffsetDateTime::UNIX_EPOCH,
             client_source,
+            text: None,
             note: None,
             client_idempotency_key: None,
         })
@@ -99,23 +56,6 @@ async fn submitted_capture(
     match submission {
         CaptureSubmission::Created(record) | CaptureSubmission::Reused(record) => record.capture_id,
     }
-}
-
-/// Resolves one capture once through the real resolution path.
-#[expect(
-    clippy::expect_used,
-    reason = "integration-test helper: an unexpected outcome fails the test"
-)]
-async fn resolve_once(
-    test: &TestDatabase,
-    capture_id: Uuid,
-    surface: &impl PublicSurface,
-    resolved_at: OffsetDateTime,
-) -> ResolutionOutcome {
-    test.database
-        .resolve_capture_permalink(capture_id, surface, resolved_at)
-        .await
-        .expect("the resolution must answer")
 }
 
 /// Reads every social-source fact recorded for one capture.
@@ -202,7 +142,7 @@ fn completion_envelope(payload: &SocialSourceAnalysisCompleted, event_id: Uuid) 
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn first_resolution_emits_single_captured_fact() {
+async fn a_new_capture_emits_a_single_captured_fact() {
     let test = TestDatabase::create().await.expect("a fresh test database");
     let capture_id = submitted_capture(
         &test.database,
@@ -210,18 +150,9 @@ async fn first_resolution_emits_single_captured_fact() {
         ClientSource::IosShareExtension,
     )
     .await;
-    let surface = FakePublicSurface::answering(SurfaceOutcome::Payload {
-        body: REEL_FIXTURE.to_owned(),
-    });
-
-    resolve_once(&test, capture_id, &surface, OffsetDateTime::UNIX_EPOCH).await;
 
     let facts = read_facts(&test, capture_id).await;
-    assert_eq!(
-        facts.len(),
-        1,
-        "exactly one fact must exist after the first successful resolution"
-    );
+    assert_eq!(facts.len(), 1, "exactly one fact exists after the capture");
     assert_eq!(
         facts[0], "social.source.captured.v1",
         "the first preservation is a captured fact"
@@ -234,19 +165,13 @@ async fn first_resolution_emits_single_captured_fact() {
 }
 
 #[tokio::test]
-async fn replaying_the_same_resolution_stays_one_fact() {
+async fn the_same_link_again_stays_one_fact() {
     let test = TestDatabase::create().await.expect("a fresh test database");
     let owner = Uuid::now_v7();
-    let surface = FakePublicSurface::answering(SurfaceOutcome::Payload {
-        body: REEL_FIXTURE.to_owned(),
-    });
     let first_id = submitted_capture(&test.database, owner, ClientSource::IosShareExtension).await;
-    resolve_once(&test, first_id, &surface, OffsetDateTime::UNIX_EPOCH).await;
 
     // The same canonical URL delivered again for the same user reuses the
-    // original capture untouched: no second capture, no new fact. (A genuine
-    // re-resolution of the SAME capture is a content change and publishes
-    // `updated`, covered by changed_revision_emits_updated_fact.)
+    // original capture untouched: no second capture, no new fact.
     let reused = submitted_capture(&test.database, owner, ClientSource::IosShareExtension).await;
     assert_eq!(
         reused, first_id,
@@ -259,140 +184,16 @@ async fn replaying_the_same_resolution_stays_one_fact() {
     test.cleanup().await.expect("cleanup");
 }
 
-#[tokio::test]
-async fn unavailable_outcome_emits_nothing() {
-    let test = TestDatabase::create().await.expect("a fresh test database");
-    let capture_id = submitted_capture(
-        &test.database,
-        Uuid::now_v7(),
-        ClientSource::BrowserExtension,
-    )
-    .await;
-
-    let outcome = resolve_once(
-        &test,
-        capture_id,
-        &FakePublicSurface::answering(SurfaceOutcome::Private),
-        OffsetDateTime::UNIX_EPOCH,
-    )
-    .await;
-    assert!(
-        matches!(outcome, ResolutionOutcome::Unavailable(_)),
-        "a private answer must end as an unavailable fallback"
-    );
-
-    let facts = read_facts(&test, capture_id).await;
-    assert!(facts.is_empty(), "an unavailable outcome publishes nothing");
-    test.cleanup().await.expect("cleanup");
-}
-
-// ---------------------------------------------------------------------------
-// Updated emission
-// ---------------------------------------------------------------------------
-
-#[tokio::test]
-async fn a_changed_title_is_no_change_of_the_post() {
-    let test = TestDatabase::create().await.expect("a fresh test database");
-    let capture_id = submitted_capture(
-        &test.database,
-        Uuid::now_v7(),
-        ClientSource::IosShareExtension,
-    )
-    .await;
-    let first = FakePublicSurface::answering(SurfaceOutcome::Payload {
-        body: REEL_FIXTURE.to_owned(),
-    });
-    let later = FakePublicSurface::answering(SurfaceOutcome::Payload {
-        body: REEL_FIXTURE_UPDATED.to_owned(),
-    });
-
-    resolve_once(&test, capture_id, &first, OffsetDateTime::UNIX_EPOCH).await;
-    resolve_once(
-        &test,
-        capture_id,
-        &later,
-        OffsetDateTime::UNIX_EPOCH
-            .replace_minute(1)
-            .expect("minute"),
-    )
-    .await;
-
-    let facts = read_facts(&test, capture_id).await;
-    assert_eq!(facts, ["social.source.captured.v1"]);
-    test.cleanup().await.expect("cleanup");
-}
-
-#[tokio::test]
-async fn deletion_observation_republishes_content_untouched() {
-    let test = TestDatabase::create().await.expect("a fresh test database");
-    let capture_id = submitted_capture(
-        &test.database,
-        Uuid::now_v7(),
-        ClientSource::IosShareExtension,
-    )
-    .await;
-    let preserved = FakePublicSurface::answering(SurfaceOutcome::Payload {
-        body: REEL_FIXTURE.to_owned(),
-    });
-    resolve_once(&test, capture_id, &preserved, OffsetDateTime::UNIX_EPOCH).await;
-
-    let outcome = resolve_once(
-        &test,
-        capture_id,
-        &FakePublicSurface::answering(SurfaceOutcome::Deleted),
-        OffsetDateTime::UNIX_EPOCH
-            .replace_minute(2)
-            .expect("minute"),
-    )
-    .await;
-    assert!(matches!(outcome, ResolutionOutcome::Unavailable(_)));
-
-    let facts = read_facts(&test, capture_id).await;
-    assert_eq!(facts.len(), 2, "captured plus deleted-upstream updated");
-    assert_eq!(facts[1], "social.source.updated.v1");
-
-    let row: (serde_json::Value,) = sqlx::query_as(
-        "select payload from instagram_archive.outbox \
-         where aggregate_type = 'capture' and aggregate_id = $1 \
-         order by position desc limit 1",
-    )
-    .bind(capture_id)
-    .fetch_one(test.database.pool())
-    .await
-    .expect("the newest fact must exist");
-    let envelope = EventEnvelope::from_json(
-        serde_json::to_vec(&row.0)
-            .expect("re-serializes")
-            .as_slice(),
-    )
-    .expect("parses");
-    let payload = envelope
-        .payload_as::<SocialSourceUpdated>()
-        .expect("an updated fact decodes as updated");
-    assert_eq!(
-        payload.source.upstream_availability,
-        UpstreamAvailability::DeletedUpstream,
-        "the deletion observation is republished verbatim"
-    );
-    assert_eq!(payload.source.text, None);
-    assert_eq!(payload.operation_id, None);
-    test.cleanup().await.expect("cleanup");
-}
-
 // ---------------------------------------------------------------------------
 // Provenance truthfulness
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn snapshot_maps_resolved_capture_provenance_verbatim() {
+async fn snapshot_maps_capture_provenance_verbatim() {
     let test = TestDatabase::create().await.expect("a fresh test database");
     let owner = Uuid::now_v7();
     let capture_id =
         submitted_capture(&test.database, owner, ClientSource::IosShareExtension).await;
-    let surface = FakePublicSurface::answering(SurfaceOutcome::Payload {
-        body: REEL_FIXTURE.to_owned(),
-    });
-    resolve_once(&test, capture_id, &surface, OffsetDateTime::UNIX_EPOCH).await;
 
     let (payload, _) = decoded_captured_payload(&test, capture_id).await;
     let snapshot = payload.source;
@@ -407,15 +208,24 @@ async fn snapshot_maps_resolved_capture_provenance_verbatim() {
         CaptureCompleteness::Partial,
         "metadata-only captures declare partial completeness"
     );
-    assert!(
-        !snapshot.warnings.is_empty(),
-        "partial completeness requires at least one warning naming the gap"
+    let warnings: Vec<String> = snapshot
+        .warnings
+        .iter()
+        .map(|warning| warning.code.to_string())
+        .collect();
+    assert_eq!(
+        warnings,
+        [
+            "social.source.media_not_archived",
+            "social.source.text_not_captured"
+        ],
+        "every gap is named"
     );
     assert_eq!(
         snapshot.media,
         [] as [ratatoskr_social_contracts::SocialMediaItem; 0]
     );
-    assert!(snapshot.raw_blob.is_some());
+    assert_eq!(snapshot.raw_blob, None, "no provider was asked");
     assert_eq!(
         snapshot.upstream_availability,
         UpstreamAvailability::Available
@@ -462,8 +272,9 @@ async fn snapshot_refuses_unknown_provenance_token() {
     let mut transaction = test.database.pool().begin().await.expect("a transaction");
     let error = ratatoskr_instagram_archive::publishing::append_fact(
         &mut transaction,
-        FactKind::Captured,
+        FactKind::Updated,
         capture_id,
+        None,
     )
     .await
     .expect_err("unknown provenance must prevent publication");
@@ -472,8 +283,9 @@ async fn snapshot_refuses_unknown_provenance_token() {
         "unknown provenance is a contract violation: {error}"
     );
     drop(transaction);
-    assert!(
-        read_facts(&test, capture_id).await.is_empty(),
+    assert_eq!(
+        read_facts(&test, capture_id).await,
+        ["social.source.captured.v1"],
         "a refused snapshot leaves no outbox fact"
     );
     test.cleanup().await.expect("cleanup");
@@ -489,15 +301,6 @@ async fn analysis_completion_links_matching_capture_once() {
     let owner = Uuid::now_v7();
     let capture_id =
         submitted_capture(&test.database, owner, ClientSource::IosShareExtension).await;
-    resolve_once(
-        &test,
-        capture_id,
-        &FakePublicSurface::answering(SurfaceOutcome::Payload {
-            body: REEL_FIXTURE.to_owned(),
-        }),
-        OffsetDateTime::UNIX_EPOCH,
-    )
-    .await;
     let (captured, _) = decoded_captured_payload(&test, capture_id).await;
     let completion = SocialSourceAnalysisCompleted {
         owner: captured.source.owner,
@@ -547,15 +350,6 @@ async fn tombstone_emits_removed_fact_once_and_blocks_late_completion() {
     let owner = Uuid::now_v7();
     let capture_id =
         submitted_capture(&test.database, owner, ClientSource::IosShareExtension).await;
-    resolve_once(
-        &test,
-        capture_id,
-        &FakePublicSurface::answering(SurfaceOutcome::Payload {
-            body: REEL_FIXTURE.to_owned(),
-        }),
-        OffsetDateTime::UNIX_EPOCH,
-    )
-    .await;
     let (captured, _) = decoded_captured_payload(&test, capture_id).await;
 
     test.database
@@ -582,7 +376,8 @@ async fn tombstone_emits_removed_fact_once_and_blocks_late_completion() {
     let facts = read_facts(&test, capture_id).await;
     assert_eq!(
         facts,
-        ["social.source.captured.v1", "social.source.removed.v1"]
+        ["social.source.removed.v1"],
+        "the removal takes the fact with the content away"
     );
     let removal: (serde_json::Value,) = sqlx::query_as(
         "select payload from instagram_archive.outbox \
@@ -657,6 +452,7 @@ async fn note_never_reaches_the_wire() {
             captured_at: OffsetDateTime::UNIX_EPOCH,
             issued_at: OffsetDateTime::UNIX_EPOCH,
             client_source: ClientSource::IosShareExtension,
+            text: None,
             note: Some(note.to_owned()),
             client_idempotency_key: None,
         })
@@ -665,10 +461,6 @@ async fn note_never_reaches_the_wire() {
     let capture_id = match submission {
         CaptureSubmission::Created(record) | CaptureSubmission::Reused(record) => record.capture_id,
     };
-    let surface = FakePublicSurface::answering(SurfaceOutcome::Payload {
-        body: REEL_FIXTURE.to_owned(),
-    });
-    resolve_once(&test, capture_id, &surface, OffsetDateTime::UNIX_EPOCH).await;
 
     let row: (serde_json::Value,) = sqlx::query_as(
         "select payload from instagram_archive.outbox \
@@ -699,10 +491,6 @@ async fn rollback_leaves_no_fact() {
         ClientSource::IosShareExtension,
     )
     .await;
-    let surface = FakePublicSurface::answering(SurfaceOutcome::Payload {
-        body: REEL_FIXTURE.to_owned(),
-    });
-    resolve_once(&test, capture_id, &surface, OffsetDateTime::UNIX_EPOCH).await;
 
     // An append inside a transaction that never commits vanishes with it.
     let mut abandoned = test.database.pool().begin().await.expect("a txn");
@@ -710,6 +498,7 @@ async fn rollback_leaves_no_fact() {
         &mut abandoned,
         FactKind::Updated,
         capture_id,
+        None,
     )
     .await
     .expect("the append itself succeeds inside the open transaction");
@@ -757,16 +546,12 @@ impl Publisher for FlakyPublisher {
 #[tokio::test]
 async fn redelivery_is_byte_identical() {
     let test = TestDatabase::create().await.expect("a fresh test database");
-    let capture_id = submitted_capture(
+    submitted_capture(
         &test.database,
         Uuid::now_v7(),
         ClientSource::IosShareExtension,
     )
     .await;
-    let surface = FakePublicSurface::answering(SurfaceOutcome::Payload {
-        body: REEL_FIXTURE.to_owned(),
-    });
-    resolve_once(&test, capture_id, &surface, OffsetDateTime::UNIX_EPOCH).await;
 
     let publisher = FlakyPublisher::default();
     let relay = Relay::new(

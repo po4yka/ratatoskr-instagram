@@ -1,15 +1,13 @@
 //! Capability-model contract: what the matrix answers for each acquisition
-//! mode, that authority ceilings hold, that local constants match the published
-//! social-contract grammar value for value, and that upstream availability
-//! never touches local preservation.
+//! mode, that authority ceilings hold, and that local constants match the
+//! published social-contract grammar value for value.
 //!
 //! The contract vocabularies pinned here are copied from
 //! `ratatoskr-contracts` `crates/social-contracts/src/vocabulary.rs` at
 //! revision `361fe94` (2026-08-25), recorded in `docs/CAPABILITY_MATRIX.md`.
 
 use ratatoskr_instagram_archive::capability::{
-    AcquisitionMode, AvailabilityObservationKind, NATIVE_SAVED_LIST_SYNC, PreservationState,
-    SavedAuthority, SupportStatus, UpstreamStatus, retention_after_observation,
+    AcquisitionMode, NATIVE_SAVED_LIST_SYNC, SavedAuthority, SupportStatus,
 };
 
 /// The `AcquisitionMethod` vocabulary of the pinned `ratatoskr-social-contracts`.
@@ -110,7 +108,7 @@ fn no_mode_reports_supported_while_its_lane_is_unimplemented() {
             continue; // implemented by plan item 3; see the dedicated test below.
         }
         if mode == AcquisitionMode::PublicResolution {
-            continue; // implemented by plan item 4; see the dedicated test below.
+            continue; // no request is made; see the dedicated test below.
         }
         if mode == AcquisitionMode::OwnAccountSync {
             continue; // implemented by plan item 7; see account_capabilities.rs.
@@ -149,22 +147,22 @@ fn implemented_explicit_capture_lane_reports_support_with_unchanged_terms() {
 }
 
 #[test]
-fn implemented_public_resolution_lane_reports_support_with_unchanged_terms() {
+fn the_public_resolution_lane_is_not_offered_and_keeps_its_terms() {
     let capability = AcquisitionMode::PublicResolution.capability();
     assert_eq!(
         capability.status,
-        SupportStatus::Supported,
-        "the public-resolution lane is exercisable once its plan item lands"
+        SupportStatus::NotSupported,
+        "a capture asks the provider nothing"
     );
     assert_eq!(
         capability.wire_methods(),
         &["public_resolution"],
-        "support changes no documented wire vocabulary"
+        "the wire vocabulary stays documented"
     );
     assert_eq!(
         capability.authority_ceiling,
         SavedAuthority::ExplicitUserCapture,
-        "resolving upstream content never raises the authority ceiling"
+        "the ceiling of the lane stays documented"
     );
 }
 
@@ -247,48 +245,5 @@ fn authority_wire_value(authority: SavedAuthority) -> &'static str {
         SavedAuthority::ExplicitUserCapture => "explicit_user_capture",
         SavedAuthority::ExportObservation => "export_observation",
         SavedAuthority::LegacyObservation => "legacy_observation",
-    }
-}
-
-#[test]
-fn collapsing_observations_keeps_private_away_from_deleted() {
-    use AvailabilityObservationKind as Kind;
-    use UpstreamStatus as Status;
-
-    let mapping = [
-        (Kind::Available, Status::Available),
-        (Kind::Unavailable, Status::Unavailable),
-        (Kind::Deleted, Status::Deleted),
-        (Kind::Private, Status::Unavailable),
-        (Kind::TemporarilyUnavailable, Status::Unavailable),
-        (Kind::Unsupported, Status::Unknown),
-        (Kind::ResolutionFailed, Status::Unknown),
-    ];
-    for (kind, expected) in mapping {
-        let collapsed = kind.collapse_to_media_status();
-        assert_eq!(
-            collapsed, expected,
-            "collapse of {kind:?} must follow the documented mapping"
-        );
-        if kind != AvailabilityObservationKind::Deleted {
-            assert_ne!(
-                collapsed,
-                UpstreamStatus::Deleted,
-                "{kind:?} must never collapse to deleted: deletion was not proven"
-            );
-        }
-    }
-}
-
-#[test]
-fn applying_any_observation_changes_no_preservation_state() {
-    for current in PreservationState::ALL {
-        for observed in AvailabilityObservationKind::ALL {
-            assert_eq!(
-                retention_after_observation(current, observed),
-                current,
-                "observing {observed:?} must not change {current:?}"
-            );
-        }
     }
 }

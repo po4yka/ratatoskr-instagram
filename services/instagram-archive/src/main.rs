@@ -26,7 +26,6 @@ use ratatoskr_instagram_archive::data_export::DataExportWorker;
 use ratatoskr_instagram_archive::provider::{
     REFRESH_SUPPORTED, ReqwestInstagramProvider, ReqwestOAuthCodeRelay,
 };
-use ratatoskr_instagram_archive::public_surface::HttpPublicSurface;
 use ratatoskr_instagram_archive::telemetry::SERVICE_NAME;
 use ratatoskr_instagram_archive::{Config, Database};
 use ratatoskr_instagram_archive_service::{
@@ -65,12 +64,6 @@ fn main() -> ExitCode {
 fn check_config() -> ExitCode {
     match Config::load() {
         Ok(config) => {
-            // The token file is part of the configuration: a missing or empty file is as fatal
-            // at startup as a missing key, so it is reported here instead of at the first boot.
-            if let Err(error) = config.public_resolution.load_access_token() {
-                eprintln!("{SERVICE_NAME}: {error}");
-                return ExitCode::from(78);
-            }
             eprintln!("{SERVICE_NAME}: configuration is valid.\n{config:#?}");
             ExitCode::SUCCESS
         }
@@ -144,8 +137,6 @@ async fn tokio_main() -> Result<(), ExitCode> {
         ExitCode::from(78)
     })?;
 
-    let surface = build_surface(&config)?;
-
     let runtime = Arc::new(RuntimeState::new());
     let admin_listener = tokio::net::TcpListener::bind(config.admin.listen_address)
         .await
@@ -181,7 +172,6 @@ async fn tokio_main() -> Result<(), ExitCode> {
         &mut supervisor,
         &config,
         &database,
-        surface,
         official_accounts.as_ref(),
     )?;
     // Registered before startup completes, so the process is never ready without its bus.
@@ -245,51 +235,23 @@ async fn tokio_main() -> Result<(), ExitCode> {
     Ok(())
 }
 
-/// Builds the public-resolution surface that the capture resolver of a configured bus needs. A
-/// missing token or an unusable endpoint is a configuration failure (exit 78).
-fn build_surface(config: &Config) -> Result<Option<HttpPublicSurface>, ExitCode> {
-    if config.bus.is_none() {
-        tracing::warn!(
-            "no bus is configured: no publisher or resolver starts and outbox rows stay unpublished"
-        );
-        return Ok(None);
-    }
-    let resolution = &config.public_resolution;
-    let surface = resolution
-        .load_access_token()
-        .map_err(|error| error.to_string())
-        .and_then(|token| {
-            HttpPublicSurface::new(&resolution.endpoint, token).map_err(|error| error.to_string())
-        });
-    match surface {
-        Ok(surface) => Ok(Some(surface)),
-        Err(reason) => {
-            tracing::error!(%reason, "public resolution is misconfigured");
-            Err(ExitCode::from(78))
-        }
-    }
-}
-
 /// Starts the supervised tasks that need no connection to the bus.
 fn spawn_tasks(
     supervisor: &mut Supervisor,
     config: &Config,
     database: &Database,
-    surface: Option<HttpPublicSurface>,
     official_accounts: Option<&OfficialAccountRuntime>,
 ) -> Result<(), ExitCode> {
-    if let Some(surface) = surface {
+    if config.bus.is_some() {
         tasks::keep_outbox(
             supervisor,
             database.clone(),
             config.tombstone.resend_policy(),
             tasks::OUTBOX_INTERVAL,
         );
-        tasks::resolve_captures(
-            supervisor,
-            database.clone(),
-            surface,
-            &config.public_resolution,
+    } else {
+        tracing::warn!(
+            "no bus is configured: no publisher starts and outbox rows stay unpublished"
         );
     }
     if config.data_export.enabled {

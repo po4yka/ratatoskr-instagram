@@ -36,15 +36,16 @@ What a user can read from the archive: their captured and imported posts, and th
 |---|---|
 | `source_id` | The `social_source_id` of the published facts |
 | `permalink` | The canonical permalink |
-| `author` | The display author that a data export names. `null` for a capture, because the resolver stores no author |
-| `excerpt` | In a list: the start of the text. `null` means that the archive has no text of the post |
+| `author` | The display author that a data export names. `null` for a capture, because the browser extension sends none |
+| `excerpt` | In a list: the first 280 characters of the text. `null` means that the archive has no text of the post |
 | `text` | In one post: the whole text. `null` means that the archive has no text of the post |
 | `collected_at` | The time of the capture, or the time that the export gives for its entry |
-| `media` | The known media items: `type` (`image`, `video`, `carousel`, `reel`, `unknown`) and `archived`, which says whether the archive holds the bytes. Empty while nothing is known |
+| `media` | The known media items: `type` (`image`, `video`, `carousel`, `reel`, `unknown`) and `archived`, which says whether the archive holds the bytes. Empty for a capture and for an entry of an export, because neither names one |
 | `acquisition` | `method` and `saved_authority` as the published facts carry them, and `data_export_id`, the first export that named the post, or `null` |
-| `availability` | `state` and `observed_at` of the newest observation of this capture. `unknown` without one |
+| `availability` | `state` and `observed_at`. `available` with the time of the current text when the owner captured one, because the page showed the post then. `unknown` and `null` otherwise. Nobody asks Instagram about the post later |
 
-- No post has a text today, so `excerpt` and `text` are always `null`. A capture is a saved link ([public-resolution.md](public-resolution.md)), and an export names no text of a saved post.
+- The text of a post is the current text that the owner captured with the browser extension ([capture-intake.md](capture-intake.md)), as they sent it. A saved link without one has `null`, and an export names no text of a saved post.
+- `method` of a capture is `browser_extension` when its text is known, as in the published facts.
 - `saved_authority` is `explicit_user_capture` or `export_observation`. Neither says that the post is in the native Saved list of Instagram now. No member says so, because Instagram offers no interface that reads that list.
 - A capture and an export are separate proofs with separate facts. A post that the user captured and also imported is two items with two `source_id` values.
 - An imported post shows only what the export says about it. It has no media and no availability, also when the archive holds them from another source.

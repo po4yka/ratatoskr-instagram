@@ -17,7 +17,7 @@ const FILL: &str = "
          client_source, status, captured_at)
     select md5('capture' || n)::uuid, md5('owner' || n % 4)::uuid,
            'https://www.instagram.com/p/Plan' || n || '/', 'share_extension',
-           'explicit_user_capture', 'ios_share_extension', 'accepted',
+           'explicit_user_capture', 'ios_share_extension', 'preserved',
            timestamptz '2026-01-01Z' + n * interval '1 minute'
     from generate_series(1, 4000) n;
     insert into instagram_archive.library_posts
@@ -25,10 +25,9 @@ const FILL: &str = "
     select md5('source' || capture_id::text)::uuid, user_ref, capture_id, canonical_url,
            captured_at
     from instagram_archive.captures;
-    insert into instagram_archive.availability_observations
-        (observation_id, capture_id, availability, resolver_version, observed_at)
-    select md5('observation' || capture_id::text)::uuid, capture_id, 'available', 'test',
-           captured_at
+    insert into instagram_archive.capture_texts
+        (capture_id, text_hash, body, captured_at, received_at)
+    select capture_id, sha256(capture_id::text::bytea), 'synthetic', captured_at, captured_at
     from instagram_archive.captures;
     insert into instagram_archive.export_snapshots
         (snapshot_id, user_ref, archive_hash, archive_blob_ref, archive_byte_size, received_at)
@@ -90,7 +89,7 @@ async fn a_page_walks_the_index_of_its_key_without_a_sort() {
         .expect("a readable plan");
         for (text, index) in [
             (&posts, "library_posts_owner_idx"),
-            (&posts, "availability_observations_capture_idx"),
+            (&posts, "capture_texts_newest_idx"),
             (&exports, "import_runs_owner_idx"),
         ] {
             assert!(text.contains(index), "{index} is not used:\n{text}");

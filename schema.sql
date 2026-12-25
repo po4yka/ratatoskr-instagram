@@ -110,7 +110,7 @@ comment on table instagram_archive.oauth_flows is
 -- raw_records
 -- ---------------------------------------------------------------------------------------------
 --
--- Raw evidence before normalization: resolver responses, API payloads, export sections, unknown
+-- Raw evidence before normalization: API payloads, export sections, unknown
 -- records preserved for future parser versions, and separately-provenanced user uploads.
 
 create table instagram_archive.raw_records (
@@ -123,7 +123,7 @@ create table instagram_archive.raw_records (
     observed_at   timestamptz not null,
     constraint raw_records_record_kind_check
         check (record_kind in
-            ('oembed_response', 'api_response', 'export_section', 'unknown_export_record',
+            ('api_response', 'export_section', 'unknown_export_record',
              'user_upload'))
 );
 
@@ -255,8 +255,8 @@ comment on table instagram_archive.profiles is
 -- media
 -- ---------------------------------------------------------------------------------------------
 --
--- Resolved post/reel/carousel sources: own media from the official lane or public representations
--- reached through supported resolution. Provenance is mandatory on every row.
+-- Post, reel and carousel sources that the official account lane or a Data Export stated. A captured
+-- post is not here: it is a row of `captures`. Provenance is mandatory on every row.
 
 create table instagram_archive.media (
     media_id            uuid        primary key,
@@ -270,13 +270,6 @@ create table instagram_archive.media (
     saved_authority     text        not null,
     upstream_status     text        not null,
     current_revision_id uuid,
-    blob_ref            text,
-    content_hash        bytea,
-    byte_size           bigint,
-    media_state         text        not null default 'metadata_only',
-    retention_class     text        not null default 'metadata_only',
-    retention_deadline  timestamptz,
-    retention_reason    text,
     created_at          timestamptz not null default now(),
     updated_at          timestamptz not null default now(),
     constraint media_provider_media_id_key unique (provider_media_id),
@@ -294,30 +287,12 @@ create table instagram_archive.media (
             ('explicit_user_capture', 'export_observation', 'authoritative_platform_state',
              'legacy_observation')),
     constraint media_upstream_status_check
-        check (upstream_status in ('available', 'unavailable', 'deleted', 'private', 'unknown')),
-    constraint media_media_state_check
-        check (media_state in ('metadata_only', 'bytes_archived')),
-    constraint media_retention_class_check
-        check (retention_class in ('metadata_only', 'explicit_archive', 'policy_archive')),
-    constraint media_retention_reason_check
-        check (retention_reason is null or length(retention_reason) between 1 and 64),
-    constraint media_archived_evidence_check check (
-        (media_state = 'metadata_only' and blob_ref is null and content_hash is null
-            and byte_size is null and retention_class = 'metadata_only')
-        or
-        (media_state = 'bytes_archived' and blob_ref is not null and content_hash is not null
-            and byte_size is not null and byte_size >= 0
-            and retention_class in ('explicit_archive', 'policy_archive'))
-    )
+        check (upstream_status in ('available', 'unavailable', 'deleted', 'private', 'unknown'))
 );
 
 comment on table instagram_archive.media is
-    'Resolved media sources with mandatory acquisition and saved-authority provenance. '
+    'Media sources with mandatory acquisition and saved-authority provenance. '
     'current_revision_id names the newest media_revisions row this projection was read from.';
-
-comment on column instagram_archive.media.media_type is
-    'The type evidence actually proves. A plain post permalink reveals nothing through the '
-    'oEmbed grammar, so it stores unknown rather than a guess.';
 
 comment on constraint media_acquisition_method_check on instagram_archive.media is
     'How this record was obtained. Closed vocabulary; never silently upgraded.';
@@ -349,8 +324,8 @@ comment on table instagram_archive.media_relations is
 -- media_revisions
 -- ---------------------------------------------------------------------------------------------
 --
--- One immutable resolution attempt per row. A revision names the content-addressed raw payload
--- that answered and the parser version that interprets it; re-resolution appends a new row and
+-- One immutable reading per row. A revision names the content-addressed raw payload that was read
+-- and the parser version that interprets it; a later reading appends a new row and
 -- nothing ever updates or deletes an existing one.
 
 create table instagram_archive.media_revisions (
@@ -366,8 +341,8 @@ create table instagram_archive.media_revisions (
 );
 
 comment on table instagram_archive.media_revisions is
-    'Immutable resolution history. media.current_revision_id points at the newest one; every '
-    'older revision stays byte-identical forever, so re-resolution never overwrites history.';
+    'Immutable reading history. media.current_revision_id points at the newest one; every '
+    'older revision stays byte-identical forever, so a later reading never overwrites history.';
 
 create index media_revisions_media_idx
     on instagram_archive.media_revisions (media_id);
@@ -476,7 +451,6 @@ create table instagram_archive.own_media_authority (
 create table instagram_archive.captures (
     capture_id         uuid        primary key,
     user_ref           uuid        not null,
-    media_id           uuid,
     canonical_url      text        not null,
     acquisition_method text        not null,
     saved_authority    text        not null,
@@ -485,11 +459,7 @@ create table instagram_archive.captures (
     note               text,
     client_idempotency_key text,
     captured_at        timestamptz not null,
-    next_resolution_at timestamptz,
-    resolution_attempts integer    not null default 0,
     created_at         timestamptz not null default now(),
-    constraint captures_media_id_fkey foreign key (media_id)
-        references instagram_archive.media (media_id),
     constraint captures_acquisition_method_check
         check (acquisition_method in
             ('official_api', 'share_extension', 'browser_extension', 'sent_link',
@@ -503,44 +473,63 @@ create table instagram_archive.captures (
             ('ios_share_extension', 'android_share_target', 'browser_extension', 'sent_link',
              'telegram')),
     constraint captures_status_check
-        check (status in ('accepted', 'resolved', 'unavailable', 'failed', 'tombstoned')),
-    constraint captures_resolution_attempts_check check (resolution_attempts >= 0),
+        check (status in ('preserved', 'tombstoned')),
     constraint captures_user_canonical_key unique (user_ref, canonical_url)
 );
 
 comment on table instagram_archive.captures is
-    'Explicit user captures. media_id stays open while the item is unresolved or unavailable. '
-    '(user_ref, canonical_url) is the deduplicating identity; client_idempotency_key records the '
-    'platform operation key for correlation and never participates in identity. '
-    'next_resolution_at and resolution_attempts drive the public-resolution worker.';
+    'Explicit user captures. (user_ref, canonical_url) is the deduplicating identity; '
+    'client_idempotency_key records the platform operation key for correlation and never '
+    'participates in identity.';
+
+-- ---------------------------------------------------------------------------------------------
+-- capture_texts
+-- ---------------------------------------------------------------------------------------------
+--
+-- The text of the post as the browser extension of the owner read it from the open page. One row
+-- for each distinct text of a capture. The row with the newest captured_at is current, and a later
+-- receipt decides a tie; the other rows are history.
+
+create table instagram_archive.capture_texts (
+    capture_id  uuid        not null,
+    text_hash   bytea       not null,
+    body        text        not null,
+    captured_at timestamptz not null,
+    received_at timestamptz not null,
+    constraint capture_texts_pkey primary key (capture_id, text_hash),
+    constraint capture_texts_capture_id_fkey foreign key (capture_id)
+        references instagram_archive.captures (capture_id),
+    constraint capture_texts_text_hash_check check (length(text_hash) = 32),
+    constraint capture_texts_body_check check (octet_length(body) between 1 and 65536)
+);
+
+create index capture_texts_newest_idx
+    on instagram_archive.capture_texts (capture_id, captured_at desc, received_at desc);
+
+comment on table instagram_archive.capture_texts is
+    'Evidence of one owner, never shown to another. captured_at is the newest time at which the '
+    'device of the owner stated this text.';
 
 -- ---------------------------------------------------------------------------------------------
 -- capture_operations
 -- ---------------------------------------------------------------------------------------------
 --
 -- Captures dedupe on (user_ref, canonical_url), so one capture can carry several Platform
--- operations. One row per operation; reported_at is set in the same statement that inserts the
--- terminal report, so a redelivery or a crash between resolution and reporting only reports.
+-- operations. One row per operation, written with its report, so an operation is answered once.
 
 create table instagram_archive.capture_operations (
     operation_id uuid        primary key,
     command_id   uuid        not null,
     capture_id   uuid        not null,
     user_ref     uuid        not null,
-    reported_at  timestamptz,
     created_at   timestamptz not null default now(),
     constraint capture_operations_command_id_key unique (command_id),
     constraint capture_operations_capture_id_fkey foreign key (capture_id)
         references instagram_archive.captures (capture_id)
 );
 
-create index capture_operations_unreported_idx
-    on instagram_archive.capture_operations (capture_id)
-    where reported_at is null;
-
 comment on table instagram_archive.capture_operations is
-    'One Platform operation per explicit capture command. reported_at marks the terminal '
-    'platform.operation.reported.v1 and is written together with that outbox row.';
+    'One Platform operation per explicit capture command.';
 
 -- ---------------------------------------------------------------------------------------------
 -- capture_analysis_links
@@ -776,38 +765,6 @@ create index library_posts_owner_idx
     on instagram_archive.library_posts (user_ref, collected_at desc, source_id desc);
 
 -- ---------------------------------------------------------------------------------------------
--- availability_observations
--- ---------------------------------------------------------------------------------------------
-
-create table instagram_archive.availability_observations (
-    observation_id   uuid        primary key,
-    media_id         uuid,
-    capture_id       uuid,
-    availability     text        not null,
-    reason_code      text,
-    resolver_version text,
-    observed_at      timestamptz not null,
-    constraint availability_observations_media_id_fkey foreign key (media_id)
-        references instagram_archive.media (media_id),
-    constraint availability_observations_capture_id_fkey foreign key (capture_id)
-        references instagram_archive.captures (capture_id),
-    constraint availability_observations_subject_check
-        check (media_id is not null or capture_id is not null),
-    constraint availability_observations_availability_check
-        check (availability in
-            ('available', 'unavailable', 'deleted', 'private', 'temporarily_unavailable',
-             'unsupported', 'resolution_failed'))
-);
-
-comment on table instagram_archive.availability_observations is
-    'Upstream availability over time. Absence of a newer observation never implies deletion.';
-
--- The newest observation of one capture.
-create index availability_observations_capture_idx
-    on instagram_archive.availability_observations
-       (capture_id, observed_at desc, observation_id desc);
-
--- ---------------------------------------------------------------------------------------------
 -- outbox and inbox
 -- ---------------------------------------------------------------------------------------------
 --
@@ -933,7 +890,7 @@ create table instagram_archive.deletion_operations (
     constraint deletion_operations_reason_check
         check (reason in ('user_requested', 'retention_policy')),
     constraint deletion_operations_state_check
-        check (state in ('planned', 'database_committed', 'pending_blob_deletion', 'complete', 'failed')),
+        check (state in ('planned', 'database_committed', 'complete', 'failed')),
     constraint deletion_operations_owner_operation_key unique (user_ref, operation_id)
 );
 
@@ -977,88 +934,6 @@ create table instagram_archive.local_source_removals (
 
 comment on table instagram_archive.local_source_removals is
     'Content-free local-library removal guard; distinct from Instagram availability evidence.';
-
-create table instagram_archive.blob_deletion_tasks (
-    task_id            uuid        primary key,
-    operation_id       uuid,
-    blob_ref           text        not null,
-    content_hash       bytea       not null,
-    byte_size          bigint      not null,
-    media_class        text        not null,
-    state              text        not null,
-    attempt_count      integer     not null default 0,
-    last_failure_class text,
-    created_at         timestamptz not null default now(),
-    updated_at         timestamptz not null default now(),
-    completed_at       timestamptz,
-    constraint blob_deletion_tasks_operation_id_fkey foreign key (operation_id)
-        references instagram_archive.deletion_operations (operation_id),
-    constraint blob_deletion_tasks_blob_key unique (blob_ref, content_hash),
-    constraint blob_deletion_tasks_state_check check (state in ('pending', 'complete')),
-    constraint blob_deletion_tasks_attempt_count_check check (attempt_count >= 0),
-    constraint blob_deletion_tasks_byte_size_check check (byte_size >= 0),
-    constraint blob_deletion_tasks_media_class_check
-        check (media_class in ('provider_media', 'data_export_archive', 'raw_response', 'user_upload')),
-    constraint blob_deletion_tasks_failure_class_check
-        check (last_failure_class is null or last_failure_class in
-            ('storage_unavailable', 'digest_mismatch', 'still_referenced'))
-);
-
-comment on table instagram_archive.blob_deletion_tasks is
-    'Durable idempotent deletion of an unreferenced Instagram-owned content-addressed object.';
-
-create table instagram_archive.reresolution_runs (
-    run_id               uuid        primary key,
-    user_ref             uuid        not null,
-    state                text        not null,
-    max_items            integer     not null,
-    max_requests         integer     not null,
-    max_response_bytes   bigint      not null,
-    max_concurrency      integer     not null,
-    deadline_at          timestamptz not null,
-    items_admitted       integer     not null default 0,
-    requests_reserved    integer     not null default 0,
-    response_bytes       bigint      not null default 0,
-    started_at           timestamptz not null default now(),
-    finished_at          timestamptz,
-    constraint reresolution_runs_state_check
-        check (state in ('running', 'completed', 'completed_with_failures', 'failed')),
-    constraint reresolution_runs_positive_limits_check check (
-        max_items > 0 and max_requests > 0 and max_response_bytes > 0 and max_concurrency > 0
-    ),
-    constraint reresolution_runs_counters_check check (
-        items_admitted >= 0 and items_admitted <= max_items
-        and requests_reserved >= 0 and requests_reserved <= max_requests
-        and response_bytes >= 0 and response_bytes <= max_response_bytes
-    )
-);
-
-comment on table instagram_archive.reresolution_runs is
-    'Finite owner-scoped public re-resolution budget and bounded aggregate outcome.';
-
-create table instagram_archive.reresolution_items (
-    run_id          uuid        not null,
-    capture_id      uuid        not null,
-    state           text        not null,
-    skip_reason     text,
-    attempt_count   integer     not null default 0,
-    response_bytes  bigint      not null default 0,
-    claimed_at      timestamptz,
-    finished_at     timestamptz,
-    primary key (run_id, capture_id),
-    constraint reresolution_items_run_id_fkey foreign key (run_id)
-        references instagram_archive.reresolution_runs (run_id),
-    constraint reresolution_items_state_check
-        check (state in ('candidate', 'claimed', 'updated', 'unchanged', 'skipped', 'failed')),
-    constraint reresolution_items_skip_reason_check
-        check (skip_reason is null or skip_reason in
-            ('not_due', 'too_old', 'not_live', 'privacy_terminal', 'unsupported', 'item_budget',
-             'request_budget', 'byte_budget', 'deadline', 'concurrency', 'provider_budget')),
-    constraint reresolution_items_counters_check check (attempt_count >= 0 and response_bytes >= 0)
-);
-
-comment on table instagram_archive.reresolution_items is
-    'Deterministic candidate and outcome evidence; capture_id remains after local deletion for audit.';
 
 create table instagram_archive.export_reprocessing_runs (
     reprocessing_run_id uuid        primary key,

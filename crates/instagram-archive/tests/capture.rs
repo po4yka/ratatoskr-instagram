@@ -1,11 +1,9 @@
-//! Capture intake contract: provenance on creation, deduplicating identity,
-//! and the unavailable fallback that preserves the attempt truthfully.
+//! Capture intake contract: provenance on creation and deduplicating identity.
 
 use time::OffsetDateTime;
 use time::macros::datetime;
 use uuid::Uuid;
 
-use ratatoskr_instagram_archive::capability::AvailabilityObservationKind as Kind;
 use ratatoskr_instagram_archive::capture::{
     CaptureError, CaptureRequest, CaptureStatus, CaptureSubmission, ClientSource,
 };
@@ -30,6 +28,7 @@ async fn submit(
         captured_at: CAPTURED_AT,
         issued_at: CAPTURED_AT,
         client_source,
+        text: None,
         note: Some("composition study".to_owned()),
         client_idempotency_key: None,
     };
@@ -60,7 +59,7 @@ async fn fresh_submission_creates_a_capture_with_explicit_provenance() {
     );
     assert_eq!(record.acquisition_method, "share_extension");
     assert_eq!(record.client_source, "ios_share_extension");
-    assert_eq!(record.status, CaptureStatus::Accepted);
+    assert_eq!(record.status, CaptureStatus::Preserved);
     assert_eq!(
         record.captured_at, CAPTURED_AT,
         "the user's save time is preserved"
@@ -109,6 +108,7 @@ async fn duplicate_submission_reuses_the_original_record_untouched() {
         captured_at: datetime!(2026-08-18 23:59:59 +04:00),
         issued_at: datetime!(2026-08-18 23:59:59 +04:00),
         client_source: ClientSource::BrowserExtension,
+        text: None,
         note: Some("a different note".to_owned()),
         client_idempotency_key: Some("platform-op-key".to_owned()),
     };
@@ -196,6 +196,7 @@ async fn racing_duplicates_converge_on_one_row() {
         captured_at: CAPTURED_AT,
         issued_at: CAPTURED_AT,
         client_source: ClientSource::IosShareExtension,
+        text: None,
         note: None,
         client_idempotency_key: None,
     };
@@ -262,156 +263,6 @@ async fn non_permalink_urls_are_refused_without_storing() {
         matches!(error, CaptureError::InvalidUrl(_)),
         "the refusal carries the permalink reason: {error}"
     );
-
-    test.cleanup().await.expect("cleanup drops");
-}
-
-#[tokio::test]
-async fn recording_unavailability_preserves_the_attempt_truthfully() {
-    let test = TestDatabase::create().await.expect("a fresh test database");
-    let pool = test.database.pool();
-    let submission = submit(
-        &test.database,
-        Uuid::now_v7(),
-        POST_URL,
-        ClientSource::IosShareExtension,
-    )
-    .await
-    .expect("the capture exists first");
-    let capture_id = submission.record().capture_id;
-
-    let observed_at = datetime!(2026-08-19 08:00:00 UTC);
-    let status = test
-        .database
-        .record_capture_unavailable(capture_id, Kind::Private, observed_at)
-        .await
-        .expect("the fallback records");
-    assert_eq!(status, CaptureStatus::Unavailable);
-
-    let row: (String, Option<String>, String, OffsetDateTime) = sqlx::query_as(
-        "select canonical_url, note, status, captured_at \
-         from instagram_archive.captures where capture_id = $1",
-    )
-    .bind(capture_id)
-    .fetch_one(pool)
-    .await
-    .expect("the capture row is readable");
-    assert_eq!(row.0, CANONICAL_POST_URL, "the URL survives untouched");
-    assert_eq!(
-        row.1.as_deref(),
-        Some("composition study"),
-        "the note survives untouched"
-    );
-    assert_eq!(row.2, "unavailable", "the status records unavailability");
-    assert_eq!(row.3, CAPTURED_AT, "the save time survives untouched");
-
-    let observations: i64 = sqlx::query_scalar(
-        "select count(*) from instagram_archive.availability_observations \
-         where capture_id = $1 and availability = 'private' and media_id is null",
-    )
-    .bind(capture_id)
-    .fetch_one(pool)
-    .await
-    .expect("the observation count answers");
-    assert_eq!(
-        observations, 1,
-        "one private observation bound to the capture"
-    );
-
-    let media_rows: i64 = sqlx::query_scalar("select count(*) from instagram_archive.media")
-        .fetch_one(pool)
-        .await
-        .expect("the media count answers");
-    assert_eq!(media_rows, 0, "no content may be fabricated");
-
-    test.cleanup().await.expect("cleanup drops");
-}
-
-#[tokio::test]
-async fn unavailability_observations_accumulate_without_fabricating_content() {
-    let test = TestDatabase::create().await.expect("a fresh test database");
-    let pool = test.database.pool();
-    let submission = submit(
-        &test.database,
-        Uuid::now_v7(),
-        POST_URL,
-        ClientSource::IosShareExtension,
-    )
-    .await
-    .expect("the capture exists first");
-    let capture_id = submission.record().capture_id;
-
-    test.database
-        .record_capture_unavailable(
-            capture_id,
-            Kind::Deleted,
-            datetime!(2026-08-19 08:00:00 UTC),
-        )
-        .await
-        .expect("the first observation records");
-    test.database
-        .record_capture_unavailable(
-            capture_id,
-            Kind::TemporarilyUnavailable,
-            datetime!(2026-08-20 09:30:00 UTC),
-        )
-        .await
-        .expect("the second observation records");
-
-    let ordered: Vec<(String, OffsetDateTime)> = sqlx::query_as(
-        "select availability, observed_at from instagram_archive.availability_observations \
-         where capture_id = $1 order by observed_at",
-    )
-    .bind(capture_id)
-    .fetch_all(pool)
-    .await
-    .expect("the observations are readable");
-    assert_eq!(
-        ordered,
-        vec![
-            ("deleted".to_owned(), datetime!(2026-08-19 08:00:00 UTC)),
-            (
-                "temporarily_unavailable".to_owned(),
-                datetime!(2026-08-20 09:30:00 UTC)
-            ),
-        ],
-        "observations accumulate in order"
-    );
-
-    let media_rows: i64 = sqlx::query_scalar("select count(*) from instagram_archive.media")
-        .fetch_one(pool)
-        .await
-        .expect("the media count answers");
-    assert_eq!(media_rows, 0, "still no content fabricated");
-
-    test.cleanup().await.expect("cleanup drops");
-}
-
-#[tokio::test]
-async fn recording_unavailability_for_an_unknown_capture_writes_nothing() {
-    let test = TestDatabase::create().await.expect("a fresh test database");
-    let pool = test.database.pool();
-
-    let error = test
-        .database
-        .record_capture_unavailable(
-            Uuid::now_v7(),
-            Kind::Private,
-            datetime!(2026-08-19 08:00:00 UTC),
-        )
-        .await
-        .expect_err("an unknown capture cannot become unavailable");
-    assert!(
-        matches!(error, CaptureError::UnknownCapture),
-        "the refusal is a not-found, not a silent write: {error}"
-    );
-
-    let observations: i64 =
-        sqlx::query_scalar("select count(*) from instagram_archive.availability_observations")
-            .fetch_one(pool)
-            .await
-            .expect("the observation count answers");
-    assert_eq!(observations, 0, "nothing was written");
 
     test.cleanup().await.expect("cleanup drops");
 }

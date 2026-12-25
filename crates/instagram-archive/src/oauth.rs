@@ -465,7 +465,7 @@ async fn insert_raw_record(
 ) -> Result<Uuid, OAuthError> {
     let raw_record_id = Uuid::now_v7();
     let digest = Sha256::digest(body);
-    let blob_ref = crate::resolution::hex_encode(&digest);
+    let blob_ref = crate::hex_encode(&digest);
     let byte_size = i64::try_from(body.len()).map_err(|_| OAuthError::Configuration)?;
     sqlx::query(
         "insert into instagram_archive.raw_records

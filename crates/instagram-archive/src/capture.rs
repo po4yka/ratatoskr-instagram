@@ -2,18 +2,18 @@
 //!
 //! Capture identity is the pair `(user_ref, canonical_url)`, enforced by a
 //! database uniqueness constraint, so duplicate deliveries of one share
-//! converge on the original record. The unavailable fallback appends an
-//! availability observation and moves the capture to `unavailable`, touching
-//! nothing else: no media row, no content, no rewritten timestamps.
+//! converge on the original record. A capture is preserved when it is stored: the
+//! service asks the provider nothing about it.
 
+use ratatoskr_identifiers::OperationId;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::capability::AvailabilityObservationKind;
+use crate::capture_text::{self, StatedText};
 use crate::database::Database;
 use crate::library;
 use crate::permalink::{self, PermalinkError};
-use crate::publishing::source_identity;
+use crate::publishing::{FactKind, PublishError, append_fact, source_identity};
 
 /// Which Ratatoskr client delivered the capture.
 ///
@@ -85,14 +85,8 @@ impl ClientSource {
 /// The lifecycle status of a capture, mirroring `captures_status_check`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CaptureStatus {
-    /// Intake accepted the capture; resolution has not concluded.
-    Accepted,
-    /// Public resolution produced a representation (plan item 4).
-    Resolved,
-    /// Resolution failed and the attempt is preserved as unavailable.
-    Unavailable,
-    /// Intake or processing failed after creation.
-    Failed,
+    /// The archive holds the capture.
+    Preserved,
     /// The user or retention policy removed the local preserved source.
     Tombstoned,
 }
@@ -102,10 +96,7 @@ impl CaptureStatus {
     #[must_use]
     pub fn parse(raw: &str) -> Option<Self> {
         match raw {
-            "accepted" => Some(Self::Accepted),
-            "resolved" => Some(Self::Resolved),
-            "unavailable" => Some(Self::Unavailable),
-            "failed" => Some(Self::Failed),
+            "preserved" => Some(Self::Preserved),
             "tombstoned" => Some(Self::Tombstoned),
             _ => None,
         }
@@ -115,10 +106,7 @@ impl CaptureStatus {
     #[must_use]
     pub const fn wire_value(self) -> &'static str {
         match self {
-            Self::Accepted => "accepted",
-            Self::Resolved => "resolved",
-            Self::Unavailable => "unavailable",
-            Self::Failed => "failed",
+            Self::Preserved => "preserved",
             Self::Tombstoned => "tombstoned",
         }
     }
@@ -138,6 +126,9 @@ pub struct CaptureRequest {
     pub issued_at: OffsetDateTime,
     /// Which Ratatoskr client delivered the capture.
     pub client_source: ClientSource,
+    /// The text of the open post. Only a [`ClientSource::BrowserExtension`] can state one; the text
+    /// of any other source is not stored.
+    pub text: Option<StatedText>,
     /// Optional private user note.
     pub note: Option<String>,
     /// The platform operation key, stored for correlation only.
@@ -207,6 +198,9 @@ pub enum CaptureError {
     /// No capture exists under the given id.
     #[error("no capture exists under this id")]
     UnknownCapture,
+    /// The fact of the capture could not be built or queued.
+    #[error("the fact of the capture could not be published")]
+    Publish(#[from] PublishError),
     /// An archive-owned query failed.
     #[error("an instagram_archive database query failed")]
     Persistence(#[source] sqlx::Error),
@@ -237,6 +231,7 @@ impl Database {
             .await
             .map_err(CaptureError::Persistence)?;
         let submission = submit_capture_in_transaction(&mut transaction, request).await?;
+        publish_capture(&mut transaction, &submission, None).await?;
         transaction
             .commit()
             .await
@@ -267,7 +262,7 @@ pub(crate) async fn submit_capture_in_transaction(
         "insert into instagram_archive.captures \
              (capture_id, user_ref, canonical_url, acquisition_method, saved_authority, \
               client_source, status, note, client_idempotency_key, captured_at) \
-             values ($1, $2, $3, $4, $5, $6, 'accepted', $7, $8, $9) \
+             values ($1, $2, $3, $4, $5, $6, 'preserved', $7, $8, $9) \
              on conflict on constraint captures_user_canonical_key do nothing",
     )
     .bind(Uuid::now_v7())
@@ -304,12 +299,44 @@ pub(crate) async fn submit_capture_in_transaction(
         .await
         .map_err(CaptureError::Persistence)?;
     }
+    if let Some(text) = &request.text
+        && request.client_source == ClientSource::BrowserExtension
+    {
+        capture_text::store(transaction, record.capture_id, text, request.captured_at)
+            .await
+            .map_err(CaptureError::Persistence)?;
+    }
 
     Ok(if created {
         CaptureSubmission::Created(record)
     } else {
         CaptureSubmission::Reused(record)
     })
+}
+
+/// Publishes what the capture now says, and returns whether the fact carries `operation`.
+///
+/// A new capture always gets its captured fact. A known one is published again only with a text,
+/// because Knowledge ends the operation with the analysis of that text. Without a text it has
+/// nothing to analyse, so the operation stays here.
+pub(crate) async fn publish_capture(
+    transaction: &mut sqlx::PgConnection,
+    submission: &CaptureSubmission,
+    operation: Option<OperationId>,
+) -> Result<bool, PublishError> {
+    let capture_id = submission.record().capture_id;
+    let known = capture_text::current(transaction, capture_id)
+        .await?
+        .is_some();
+    let kind = if submission.is_reuse() {
+        FactKind::Updated
+    } else {
+        FactKind::Captured
+    };
+    if known || kind == FactKind::Captured {
+        append_fact(transaction, kind, capture_id, operation.filter(|_| known)).await?;
+    }
+    Ok(known)
 }
 
 /// Whether the owner removed this source at or after the time of the request. A late delivery of an
@@ -333,8 +360,8 @@ async fn removed_since(
 /// Turns a removed capture into a new one, and returns whether there was one.
 ///
 /// Knowledge deleted what it had of the source, and needs a fact that is recorded after the removal.
-/// So the capture takes the time of the new request, forgets its analysis links and its
-/// published facts, and its next resolution publishes a captured fact again. The removal facts stay.
+/// So the capture takes the time of the new request, forgets its analysis links and is published
+/// as a captured fact again. The removal took the text and the older facts away.
 async fn revive_removed(
     transaction: &mut sqlx::PgConnection,
     request: &CaptureRequest,
@@ -343,9 +370,8 @@ async fn revive_removed(
 ) -> Result<bool, sqlx::Error> {
     let revived: Option<Uuid> = sqlx::query_scalar(
         "update instagram_archive.captures \
-         set status = 'accepted', media_id = null, acquisition_method = $3, client_source = $4, \
-             note = $5, client_idempotency_key = $6, captured_at = $7, \
-             resolution_attempts = 0, next_resolution_at = null \
+         set status = 'preserved', acquisition_method = $3, client_source = $4, \
+             note = $5, client_idempotency_key = $6, captured_at = $7 \
          where user_ref = $1 and canonical_url = $2 and status = 'tombstoned' \
          returning capture_id",
     )
@@ -361,17 +387,10 @@ async fn revive_removed(
     let Some(capture_id) = revived else {
         return Ok(false);
     };
-    for statement in [
-        "delete from instagram_archive.capture_analysis_links where capture_id = $1",
-        "delete from instagram_archive.outbox \
-         where aggregate_type = 'capture' and aggregate_id = $1 \
-           and subject in ('evt.social.source.captured.v1', 'evt.social.source.updated.v1')",
-    ] {
-        sqlx::query(statement)
-            .bind(capture_id)
-            .execute(&mut *transaction)
-            .await?;
-    }
+    sqlx::query("delete from instagram_archive.capture_analysis_links where capture_id = $1")
+        .bind(capture_id)
+        .execute(&mut *transaction)
+        .await?;
     Ok(true)
 }
 
@@ -393,80 +412,6 @@ async fn lift_removal_guard(
     Ok(())
 }
 
-impl Database {
-    /// Records that resolution of a captured source failed.
-    ///
-    /// Appends one availability observation bound to the capture and moves
-    /// accepted or resolved captures to [`CaptureStatus::Unavailable`]. The
-    /// canonical URL, captured time, and note are never touched, and no media
-    /// row is created: the fallback preserves the attempt, not content.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CaptureError`] when the capture does not exist or a query
-    /// fails.
-    pub async fn record_capture_unavailable(
-        &self,
-        capture_id: Uuid,
-        observed: AvailabilityObservationKind,
-        observed_at: OffsetDateTime,
-    ) -> Result<CaptureStatus, CaptureError> {
-        let mut transaction = self
-            .pool()
-            .begin()
-            .await
-            .map_err(CaptureError::Persistence)?;
-
-        // Existence first, so an unknown id answers UnknownCapture instead of
-        // surfacing as a foreign-key refusal behind an inserted observation.
-        let current_status: Option<String> = sqlx::query_scalar(
-            "select status from instagram_archive.captures where capture_id = $1",
-        )
-        .bind(capture_id)
-        .fetch_optional(&mut *transaction)
-        .await
-        .map_err(CaptureError::Persistence)?;
-        let Some(current_status) = current_status else {
-            return Err(CaptureError::UnknownCapture);
-        };
-
-        sqlx::query(
-            "insert into instagram_archive.availability_observations \
-             (observation_id, media_id, capture_id, availability, observed_at) \
-             values ($1, null, $2, $3, $4)",
-        )
-        .bind(Uuid::now_v7())
-        .bind(capture_id)
-        .bind(observed.wire_value())
-        .bind(observed_at)
-        .execute(&mut *transaction)
-        .await
-        .map_err(CaptureError::Persistence)?;
-
-        if matches!(current_status.as_str(), "accepted" | "resolved") {
-            sqlx::query(
-                "update instagram_archive.captures set status = 'unavailable' \
-                 where capture_id = $1",
-            )
-            .bind(capture_id)
-            .execute(&mut *transaction)
-            .await
-            .map_err(CaptureError::Persistence)?;
-        }
-
-        transaction
-            .commit()
-            .await
-            .map_err(CaptureError::Persistence)?;
-        let final_status = if matches!(current_status.as_str(), "accepted" | "resolved") {
-            "unavailable".to_owned()
-        } else {
-            current_status
-        };
-        CaptureStatus::parse(&final_status).ok_or_else(db_inconsistent)
-    }
-}
-
 fn db_inconsistent() -> CaptureError {
     CaptureError::Persistence(sqlx::Error::ColumnDecode {
         index: "status".to_owned(),
@@ -474,7 +419,7 @@ fn db_inconsistent() -> CaptureError {
     })
 }
 
-/// Reads one existing capture by identity pair inside the open transaction.
+/// Reads and locks one existing capture by identity pair, so two commands for it take turns.
 async fn read_capture(
     transaction: &mut sqlx::PgConnection,
     user_ref: Uuid,
@@ -491,7 +436,7 @@ async fn read_capture(
     ) = sqlx::query_as(
         "select capture_id, acquisition_method, saved_authority, client_source, status, note, \
          captured_at from instagram_archive.captures \
-         where user_ref = $1 and canonical_url = $2",
+         where user_ref = $1 and canonical_url = $2 for update",
     )
     .bind(user_ref)
     .bind(canonical_url)

@@ -46,10 +46,6 @@ fn spawn_service(database_url: &str, bus_url: &str, admin_port: u16, api_port: u
         .env("RATATOSKR__STORAGE__DATABASE_URL", database_url)
         .env("RATATOSKR__BUS__URL", bus_url)
         .env(
-            "RATATOSKR__PUBLIC_RESOLUTION__ACCESS_TOKEN_PATH",
-            token_file(),
-        )
-        .env(
             "RATATOSKR__ADMIN__LISTEN_ADDRESS",
             format!("127.0.0.1:{admin_port}"),
         )
@@ -131,9 +127,7 @@ async fn serves_the_product_api_while_the_bus_is_down_and_is_not_ready() {
 
     let deadline = Instant::now() + READY_TIMEOUT;
     let (status, body) = loop {
-        // The capture resolver needs no bus, so its check passes once the tasks run.
         if let Some((status, body)) = http_get(admin, "/health/ready")
-            && body.contains(r#"{"name":"capture_resolver","state":"pass"}"#)
             && body.contains(r#"{"name":"bus","state":"fail","reason":"disconnected"}"#)
         {
             break (status, body);
@@ -164,10 +158,6 @@ async fn check_config_accepts_valid_configuration_without_binding() {
         .arg("check-config")
         .env("RATATOSKR__STORAGE__DATABASE_URL", test_url(test.name()))
         .env("RATATOSKR__BUS__URL", test_nats_url())
-        .env(
-            "RATATOSKR__PUBLIC_RESOLUTION__ACCESS_TOKEN_PATH",
-            token_file(),
-        )
         .output()
         .expect("check-config runs");
 
@@ -185,10 +175,6 @@ async fn check_config_refuses_invalid_configuration_without_echoing_values() {
         .env("RATATOSKR__ADMIN__LISTEN_ADDRESS", "10.9.8.7:9082")
         .env("RATATOSKR__LIMITS__SHUTDOWN_TIMEOUT_MS", "0")
         .env("RATATOSKR__BUS__URL", test_nats_url())
-        .env(
-            "RATATOSKR__PUBLIC_RESOLUTION__ACCESS_TOKEN_PATH",
-            token_file(),
-        )
         .output()
         .expect("check-config runs");
 
@@ -208,10 +194,6 @@ async fn missing_database_url_refuses_startup() {
     let port = free_port();
     let mut child = Command::new(BIN)
         .env("RATATOSKR__BUS__URL", test_nats_url())
-        .env(
-            "RATATOSKR__PUBLIC_RESOLUTION__ACCESS_TOKEN_PATH",
-            token_file(),
-        )
         .env(
             "RATATOSKR__ADMIN__LISTEN_ADDRESS",
             format!("127.0.0.1:{port}"),
@@ -257,14 +239,6 @@ fn test_url(name: &str) -> String {
     let base = ratatoskr_instagram_archive::test_support::admin_url();
     let (prefix, _) = base.rsplit_once('/').unwrap_or((base.as_str(), ""));
     format!("{prefix}/{name}")
-}
-
-/// An access-token file the booting service can read; its content is a synthetic placeholder.
-#[expect(clippy::expect_used, reason = "boot-test helper; see free_port")]
-fn token_file() -> std::path::PathBuf {
-    let path = std::env::temp_dir().join(format!("instagram-boot-token-{}", std::process::id()));
-    std::fs::write(&path, "boot-test-token\n").expect("the token file is written");
-    path
 }
 
 #[expect(
@@ -373,9 +347,10 @@ fn the_shipped_example_loads() {
         Some("/etc/ratatoskr/instagram.nkey")
     );
     assert!(
-        value_of("RATATOSKR__PUBLIC_RESOLUTION__ENDPOINT")
-            .is_some_and(|endpoint| endpoint.starts_with("https://graph.facebook.com/")),
-        "the Meta oEmbed endpoint is stated"
+        entries
+            .iter()
+            .all(|(key, _)| !key.contains("PUBLIC_RESOLUTION")),
+        "a deployment with a bus needs no Meta token"
     );
     // The removal resend timing is stated at its defaults (XR-021 CONTRACTS.md R5-11).
     assert_eq!(
@@ -420,17 +395,6 @@ fn the_shipped_example_loads() {
         bus.nkey_seed_path.as_deref(),
         Some(directory.join("RATATOSKR__BUS__NKEY_SEED_PATH").as_path())
     );
-    assert!(
-        config
-            .public_resolution
-            .endpoint
-            .starts_with("https://graph.facebook.com/"),
-        "the Meta oEmbed endpoint is configured"
-    );
-    config
-        .public_resolution
-        .load_access_token()
-        .expect("the access-token path names a readable token file");
     std::fs::remove_dir_all(&directory).expect("the scratch directory is removed");
 }
 

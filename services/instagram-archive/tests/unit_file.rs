@@ -57,11 +57,8 @@ fn the_unit_gives_the_process_longer_to_stop_than_its_own_window() {
         .parse()
         .expect("whole seconds");
     let config = ratatoskr_instagram_archive::Config::from_environment(
-        [
-            ("RATATOSKR__BUS__URL", "nats://127.0.0.1:4222"),
-            ("RATATOSKR__PUBLIC_RESOLUTION__ACCESS_TOKEN_PATH", "/token"),
-        ]
-        .map(|(key, value)| (key.to_owned(), value.to_owned())),
+        [("RATATOSKR__BUS__URL", "nats://127.0.0.1:4222")]
+            .map(|(key, value)| (key.to_owned(), value.to_owned())),
     )
     .expect("the required keys and the defaults are a valid configuration");
     let window = config.limits.shutdown_timeout_ms / 1000;

@@ -36,7 +36,7 @@ non-ephemeral fields, and an optional opaque continuation. Accepted completions 
 
 ## Rules
 
-Capture commands include owner, canonical URL, captured time, acquisition method, optional note/collections, operation, and idempotency. Provider credentials remain local. Public resolution uses documented supported interfaces and records method/version. Import commands reference immutable blobs and parser versions. Errors distinguish unsupported capability, auth/reauth, private/unavailable, invalid URL/archive, limits, policy, and transient provider failure.
+Capture commands include owner, canonical URL, captured time, acquisition method, optional note/collections, operation, and idempotency. Provider credentials remain local. A capture command from the browser extension can carry the text of the post. A capture sends no request to the provider. Import commands reference immutable blobs and parser versions. Errors distinguish unsupported capability, auth/reauth, private/unavailable, invalid URL/archive, limits, policy, and transient provider failure.
 
 Generic article extraction is delegated only for external article URLs, not used to bypass Instagram access controls.
 

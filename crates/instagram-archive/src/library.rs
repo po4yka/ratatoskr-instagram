@@ -53,12 +53,12 @@ pub struct Acquisition {
     pub data_export_id: Option<Uuid>,
 }
 
-/// The newest observation of the source at Instagram.
+/// When a device of the owner last showed that the post exists.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Availability {
-    /// The kind of the observation, or `unknown` without one.
+    /// `available` when the owner captured the text of the open post, else `unknown`.
     pub state: String,
-    /// When it was observed.
+    /// The time of that capture.
     pub observed_at: Option<WireTimestamp>,
 }
 
@@ -87,7 +87,7 @@ pub struct ListedPost {
     /// The shared members.
     #[serde(flatten)]
     pub facts: PostFacts,
-    /// The start of the text. Always `None` today: neither a capture nor an export has a text.
+    /// The first 280 characters of the text.
     pub excerpt: Option<String>,
 }
 
@@ -97,7 +97,7 @@ pub struct Post {
     /// The shared members.
     #[serde(flatten)]
     pub facts: PostFacts,
-    /// The whole text of the source, as plain text. Always `None` today, like the excerpt.
+    /// The whole text of the source, as plain text. `None` when the archive has none.
     pub text: Option<String>,
 }
 
@@ -208,10 +208,8 @@ struct PostRow {
     import_run_id: Option<Uuid>,
     method: String,
     saved_authority: String,
-    media_type: Option<String>,
-    archived: Option<bool>,
-    availability: Option<String>,
-    observed_at: Option<OffsetDateTime>,
+    text_captured_at: Option<OffsetDateTime>,
+    text: Option<String>,
 }
 
 impl FromRow<'_, PgRow> for PostRow {
@@ -224,10 +222,8 @@ impl FromRow<'_, PgRow> for PostRow {
             import_run_id: row.try_get("import_run_id")?,
             method: row.try_get("method")?,
             saved_authority: row.try_get("saved_authority")?,
-            media_type: row.try_get("media_type")?,
-            archived: row.try_get("archived")?,
-            availability: row.try_get("availability")?,
-            observed_at: row.try_get("observed_at")?,
+            text_captured_at: row.try_get("text_captured_at")?,
+            text: row.try_get("text")?,
         })
     }
 }
@@ -274,24 +270,23 @@ impl FromRow<'_, PgRow> for ExportRow {
     }
 }
 
-// No post borrows a text from the shared media row, and an imported post borrows no media facts
-// from it: another source may have filled them.
+// The text and the availability come from the capture of this owner only, never from a media row.
 macro_rules! post_query {
-    ($rest:literal) => {
+    ($text:literal, $rest:literal) => {
         concat!(
             "select p.source_id, p.canonical_url, p.author, p.collected_at, p.import_run_id,
-                    coalesce(c.acquisition_method, 'data_export') as method,
+                    case when t.captured_at is not null then 'browser_extension'
+                         else coalesce(c.acquisition_method, 'data_export') end as method,
                     coalesce(c.saved_authority, 'export_observation') as saved_authority,
-                    m.media_type, m.media_state = 'bytes_archived' as archived,
-                    o.availability, o.observed_at
+                    t.captured_at as text_captured_at, ",
+            $text,
+            " as text
              from instagram_archive.library_posts p
              left join instagram_archive.captures c on c.capture_id = p.capture_id
-             left join instagram_archive.media m on m.media_id = c.media_id
              left join lateral (
-                 select availability, observed_at
-                 from instagram_archive.availability_observations
+                 select body, captured_at from instagram_archive.capture_texts
                  where capture_id = p.capture_id
-                 order by observed_at desc, observation_id desc limit 1) o on true ",
+                 order by captured_at desc, received_at desc limit 1) t on true ",
             $rest
         )
     };
@@ -316,6 +311,7 @@ macro_rules! export_query {
 /// One page of posts: owner, instant and identifier of the last key, row limit.
 /// The coalesced bounds keep the row comparison an index condition on the first page too.
 pub const POSTS_PAGE_QUERY: &str = post_query!(
+    "left(t.body, 280)",
     "where p.user_ref = $1
        and (p.collected_at, p.source_id)
            < (coalesce($2, 'infinity'::timestamptz),
@@ -352,10 +348,11 @@ impl Database {
             .fetch_all(self.pool())
             .await
             .map_err(PersistenceError::Query)?;
-        page(rows, limit, PostRow::key, |row| {
+        page(rows, limit, PostRow::key, |mut row| {
+            let excerpt = row.text.take();
             Ok(ListedPost {
                 facts: row.into_facts()?,
-                excerpt: None,
+                excerpt,
             })
         })
     }
@@ -370,17 +367,20 @@ impl Database {
         owner: Uuid,
         source_id: Uuid,
     ) -> Result<Option<Post>, PersistenceError> {
-        let row: Option<PostRow> =
-            sqlx::query_as(post_query!("where p.source_id = $1 and p.user_ref = $2"))
-                .bind(source_id)
-                .bind(owner)
-                .fetch_optional(self.pool())
-                .await
-                .map_err(PersistenceError::Query)?;
-        row.map(|row| {
+        let row: Option<PostRow> = sqlx::query_as(post_query!(
+            "t.body",
+            "where p.source_id = $1 and p.user_ref = $2"
+        ))
+        .bind(source_id)
+        .bind(owner)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(PersistenceError::Query)?;
+        row.map(|mut row| {
+            let text = row.text.take();
             Ok(Post {
                 facts: row.into_facts()?,
-                text: None,
+                text,
             })
         })
         .transpose()
@@ -457,28 +457,25 @@ impl PostRow {
     }
 
     fn into_facts(self) -> Result<PostFacts, PersistenceError> {
-        let media = self
-            .media_type
-            .map(|media_type| PostMedia {
-                media_type,
-                archived: self.archived.unwrap_or(false),
-            })
-            .into_iter()
-            .collect();
         Ok(PostFacts {
             source_id: self.source_id,
             permalink: self.canonical_url,
             author: self.author,
             collected_at: wire(self.collected_at)?,
-            media,
+            media: Vec::new(),
             acquisition: Acquisition {
                 method: self.method,
                 saved_authority: self.saved_authority,
                 data_export_id: self.import_run_id,
             },
             availability: Availability {
-                state: self.availability.unwrap_or_else(|| "unknown".to_owned()),
-                observed_at: self.observed_at.map(wire).transpose()?,
+                state: if self.text_captured_at.is_some() {
+                    "available"
+                } else {
+                    "unknown"
+                }
+                .to_owned(),
+                observed_at: self.text_captured_at.map(wire).transpose()?,
             },
         })
     }

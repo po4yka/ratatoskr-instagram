@@ -60,7 +60,7 @@ SupplementaryGroups=ratatoskr
 # The capture flow writes no file. A deployment that enables Data Export puts both of its roots under
 # this directory; the leading `-` lets the unit start while the directory does not exist.
 ReadWritePaths=-/mnt/nvme/ratatoskr/blobs/ratatoskr-instagram
-ReadOnlyPaths=/etc/ratatoskr/instagram.nkey /etc/ratatoskr/instagram-meta-token
+ReadOnlyPaths=/etc/ratatoskr/instagram.nkey
 
 [Install]
 WantedBy=ratatoskr.target

@@ -38,9 +38,9 @@ Current behaviour:
 - An optional note and local collection references stay Platform or client data.
 - Validate and canonicalize the URL without running page scripts, and keep the original URL.
 - Deduplicate a repeated delivery idempotently.
-- Resolve only through supported public or provider mechanisms.
-- Return a truthful partial or unavailable result when resolution fails. Keep the capture record
-  when the provider content becomes unavailable later, subject to the retention policy.
+- Send no request to the provider for a capture. A link without a text is saved as it is.
+- Accept a text only from the browser extension. Keep it with the capture of its owner, and never put
+  it in a log, a metric or an error.
 - Keep the provider's publication time apart from `captured_at`, which is the local capture time.
 - A link that the user sent to Platform, also through the bot, arrives as `sent_link`, and the channel
   is not known. The client source `telegram` has no acquisition method of its own, so intake refuses
@@ -49,39 +49,25 @@ Current behaviour:
 Current behaviour: [`capture-intake`](specs/capture-intake.md) and
 [`capability-model`](specs/capability-model.md).
 
-## Public resolution and availability
+## Provider answers and availability
 
-- A public or oEmbed answer is an observation of public content. It is not evidence of a native
-  Saved record.
-- Validate the size, the MIME type, the schema, the redirects and the URLs of a response.
-- Cache and revalidate according to an explicit policy.
-- Keep the raw response, or a blob reference to it, within the retention policy.
-- Sanitize embed HTML before a client renders it, and never execute it on the server.
+- Only the official account lane asks the provider, and only about the own account.
+- Validate the size, the MIME type, the schema and the URLs of a response, and keep the raw response.
 - Keep provider access tokens out of request logs.
-- When the official resolver is not enough, stop there. Do not parse undocumented private page data.
-- Tell deleted, private or inaccessible, temporarily unavailable, unsupported, malformed and
-  resolver-failed states apart when the evidence allows it.
+- Do not parse undocumented private page data on the server.
 - A user can attach a screenshot or a file. Store it as a user-uploaded artifact with its own
   provenance and access policy, and record the user's consent.
 
-Current behaviour: [`public-resolution`](specs/public-resolution.md) and
-[`re-resolution-jobs`](specs/re-resolution-jobs.md). The status vocabulary is in
+What `availability` means is in
 [`CAPABILITY_MATRIX.md`](CAPABILITY_MATRIX.md#upstream-status-versus-preservation).
 
 ## Media
 
-- Keeping media metadata and archiving media bytes are separate capabilities. A capture alone does
-  not start a download.
-- Set an explicit policy for eligibility, rights, URL expiry, object size, storage budget and
-  completeness.
-- Validate the redirects, the MIME type, the size, the dimensions or duration, and the content hash.
-- Store bytes through the approved BlobStore interfaces. Do not trust a filename or execute a
-  payload.
+- Media metadata is not a backup of the media. The service downloads and stores no media bytes; a
+  change to that needs an ADR with a policy for rights, size, budget and retention.
 - Keep provider media apart from user-uploaded artifacts.
-- Report whether a record holds metadata only or complete media.
 
-Current behaviour: [`media-retention`](specs/media-retention.md) and
-[`privacy-deletion`](specs/privacy-deletion.md).
+Current behaviour: [`privacy-deletion`](specs/privacy-deletion.md).
 
 ## Data Export
 
@@ -153,9 +139,7 @@ and `social.source.removed.v1`. Current behaviour:
 Redact provider errors before a user sees them. Cover the parts of this list that a change touches:
 
 - connection, capability and reauthorization state, without secrets;
-- captures accepted, deduplicated, resolved, unavailable and failed;
-- acquisition method, resolution strategy, and resolver latency and failure class;
+- captures accepted, deduplicated and rejected, and their acquisition method;
 - Data Export counts, warnings, unknown sections and completeness;
-- media metadata and archive state;
 - inbox and outbox lag and duplicates;
 - correlation, account, source, capture and import-run IDs in a non-sensitive form.

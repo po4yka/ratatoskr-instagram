@@ -19,12 +19,12 @@ ratatoskr-instagram-archive         = { version = "=0.1.0", path = "crates/insta
 # Interim sanctioned form per ratatoskr-contracts README: a Cargo git dependency pinned to a
 # full commit SHA over https. The pin is the rev, not the transport; milestone 10 of the
 # contracts repository replaces it with a published version requirement.
-ratatoskr-social-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "c60d3f803a79c3a164eee8dbca819b1091c37b14" }
-ratatoskr-event-envelope   = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "c60d3f803a79c3a164eee8dbca819b1091c37b14" }
-ratatoskr-identifiers      = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "c60d3f803a79c3a164eee8dbca819b1091c37b14" }
-ratatoskr-error-contracts  = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "c60d3f803a79c3a164eee8dbca819b1091c37b14" }
-ratatoskr-operation-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "c60d3f803a79c3a164eee8dbca819b1091c37b14" }
-ratatoskr-service-runtime  = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "c60d3f803a79c3a164eee8dbca819b1091c37b14" }
+ratatoskr-social-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "94c5c0b231f3580640a02ecfa9d15b84ae1d0568" }
+ratatoskr-event-envelope   = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "94c5c0b231f3580640a02ecfa9d15b84ae1d0568" }
+ratatoskr-identifiers      = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "94c5c0b231f3580640a02ecfa9d15b84ae1d0568" }
+ratatoskr-error-contracts  = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "94c5c0b231f3580640a02ecfa9d15b84ae1d0568" }
+ratatoskr-operation-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "94c5c0b231f3580640a02ecfa9d15b84ae1d0568" }
+ratatoskr-service-runtime  = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "94c5c0b231f3580640a02ecfa9d15b84ae1d0568" }
 
 # ---- async runtime and HTTP ----
 tokio      = { version = "1.55.0", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
@@ -88,7 +88,6 @@ zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
 proptest = "1.12.0"
 
 # ---- HTTP test doubles ----
-wiremock = "0.6.5"
 
 # ---- instants ----
 # RFC 3339 capture timestamps; `serde-well-known` powers the HTTP grammar's

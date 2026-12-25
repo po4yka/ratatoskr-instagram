@@ -5,17 +5,19 @@ use ratatoskr_event_envelope::CommandEnvelope;
 use ratatoskr_identifiers::{ContentDigest, OperationId, WireTimestamp};
 use ratatoskr_service_runtime::{BoxError, Handler, Incoming, Outcome};
 use ratatoskr_social_contracts::{
-    AcquisitionMethod, SavedAuthority, SocialCaptureProvider, SocialCaptureRequested,
-    SourceUnavailability, queued_report, unavailable_report,
+    AcquisitionMethod, PostText, SavedAuthority, SocialCaptureProvider, SocialCaptureRequested,
+    SourceUnavailability, handed_over_report, preserved_report, unavailable_report,
 };
 use sqlx::{PgConnection, PgTransaction};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::capture::{
-    CaptureError, CaptureRequest, CaptureSubmission, ClientSource, submit_capture_in_transaction,
+    CaptureError, CaptureRequest, CaptureSubmission, ClientSource, publish_capture,
+    submit_capture_in_transaction,
 };
-use crate::publishing::{PublishError, append_operation_report};
+use crate::capture_text::StatedText;
+use crate::publishing::{PublishError, append_operation_report, source_id};
 
 /// Stable inbox identity for Platform's Instagram browser-capture command.
 pub const BROWSER_CAPTURE_CONSUMER: &str = "ratatoskr-instagram-browser-capture";
@@ -39,6 +41,8 @@ pub struct BrowserCaptureCommand {
     pub idempotency_key: ContentDigest,
     /// The explicitly declared client source.
     pub client_source: ClientSource,
+    /// The text of the open post. Only the browser extension states one.
+    pub text: Option<StatedText>,
 }
 
 /// Why an incoming social command cannot be handled by Instagram.
@@ -140,6 +144,12 @@ pub fn decode_browser_capture_command(
         issued_at,
         idempotency_key: payload.idempotency_key,
         client_source,
+        text: payload
+            .text
+            .as_ref()
+            .filter(|_| client_source == ClientSource::BrowserExtension)
+            .map(PostText::as_str)
+            .and_then(StatedText::new),
     })
 }
 
@@ -171,6 +181,7 @@ pub async fn apply_browser_capture_command(
         captured_at: command.captured_at,
         issued_at: command.issued_at,
         client_source: command.client_source,
+        text: command.text.clone(),
         note: None,
         client_idempotency_key: Some(command.idempotency_key.hex.to_string()),
     };
@@ -197,7 +208,7 @@ pub async fn apply_browser_capture_command(
         }
         Err(error) => return Err(error.into()),
     };
-    record_operation(transaction, &command, submission.record().capture_id).await?;
+    answer_operation(transaction, &command, &submission).await?;
     Ok(BrowserCaptureIngested::Preserved(submission))
 }
 
@@ -249,18 +260,16 @@ impl Handler for BrowserCaptureHandler {
     }
 }
 
-/// Stores the operation the command carries, makes its capture due, and queues the report.
+/// Publishes the capture and answers the operation of the command, in one transaction.
 ///
-/// One capture can carry several operations because captures dedupe on
-/// `(user_ref, canonical_url)`. A capture that concluded as `unavailable` is reopened, since a
-/// deleted or private post needs a new explicit acquisition (S10 CD7); an `accepted` capture
-/// keeps its retry schedule unless it has none; a `resolved` capture is left alone and its new
-/// operation is reported without a refetch.
-async fn record_operation(
+/// With a known text the fact carries the operation, and Knowledge ends it after the analysis.
+/// Without one there is nothing to analyse, so the operation ends here.
+async fn answer_operation(
     transaction: &mut PgConnection,
     command: &BrowserCaptureCommand,
-    capture_id: Uuid,
+    submission: &CaptureSubmission,
 ) -> Result<(), CommandCaptureError> {
+    let record = submission.record();
     let inserted = sqlx::query(
         "insert into instagram_archive.capture_operations \
          (operation_id, command_id, capture_id, user_ref) values ($1, $2, $3, $4) \
@@ -268,35 +277,30 @@ async fn record_operation(
     )
     .bind(command.operation_id)
     .bind(command.command_id)
-    .bind(capture_id)
+    .bind(record.capture_id)
     .bind(command.user_ref)
     .execute(&mut *transaction)
     .await?;
-    sqlx::query(
-        "update instagram_archive.captures set \
-             status = 'accepted', \
-             resolution_attempts = case when status = 'unavailable' then 0 \
-                                        else resolution_attempts end, \
-             next_resolution_at = case when status = 'unavailable' then now() \
-                                       else coalesce(next_resolution_at, now()) end \
-         where capture_id = $1 and status in ('accepted', 'unavailable')",
-    )
-    .bind(capture_id)
-    .execute(&mut *transaction)
-    .await?;
-    // A known operation id (a re-issued command) already has its queued report.
-    if inserted.rows_affected() == 1 {
-        let report = queued_report(OperationId(command.operation_id))
-            .map_err(|error| rejected_report_error(command.operation_id, &error))?;
-        append_operation_report(
-            transaction,
-            Some(capture_id),
-            command.user_ref,
-            command.command_id,
-            &report,
-        )
-        .await?;
+    // A known operation id (a re-issued command) already has its answer.
+    if inserted.rows_affected() == 0 {
+        return Ok(());
     }
+    let operation = OperationId(command.operation_id);
+    let source = source_id(command.user_ref, &record.canonical_url, record.capture_id)?;
+    let report = if publish_capture(transaction, submission, Some(operation)).await? {
+        handed_over_report(operation, source)
+    } else {
+        preserved_report(operation, source)
+    }
+    .map_err(|error| rejected_report_error(command.operation_id, &error))?;
+    append_operation_report(
+        transaction,
+        Some(record.capture_id),
+        command.user_ref,
+        command.command_id,
+        &report,
+    )
+    .await?;
     Ok(())
 }
 

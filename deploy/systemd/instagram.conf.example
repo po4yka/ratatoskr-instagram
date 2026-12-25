@@ -7,17 +7,9 @@ RATATOSKR__API__LISTEN_ADDRESS=127.0.0.1:8095
 # The archive database: the one shared database `ratatoskr`, as the role `ratatoskr_instagram`. A PostgreSQL administrator creates the role with deploy/postgres/role.sql (after Platform's 01-database-and-roles.sql) and sets its password with \password; replace CHANGE-ME with that password. The service applies its own schema, `instagram_archive`, at start.
 RATATOSKR__STORAGE__DATABASE_URL=postgres://ratatoskr_instagram:CHANGE-ME@127.0.0.1:5432/ratatoskr
 
-# The explicit-capture lane needs the bus: the browser-capture command consumer, the outbox relay and the capture resolver all start from it, and without it nothing is published. The URL carries no credential; the identity is the nkey seed in the file below (root:ratatoskr-instagram 0440).
+# The explicit-capture lane needs the bus: the capture command consumer and the outbox relay start from it, and without it nothing is published. The URL carries no credential; the identity is the nkey seed in the file below (root:ratatoskr-instagram 0440).
 RATATOSKR__BUS__URL=nats://127.0.0.1:4222
 RATATOSKR__BUS__NKEY_SEED_PATH=/etc/ratatoskr/instagram.nkey
-
-# A configured bus requires the public-resolution surface, or the process exits 78. The file holds one Meta app access token that is allowed to call the instagram_oembed Graph endpoint; it is read once at startup, never logged, and sent only to the Meta Graph host below. Obtaining that token (a Meta app with oEmbed access) is an external prerequisite the service cannot provision.
-RATATOSKR__PUBLIC_RESOLUTION__ENDPOINT=https://graph.facebook.com/v25.0/instagram_oembed
-RATATOSKR__PUBLIC_RESOLUTION__ACCESS_TOKEN_PATH=/etc/ratatoskr/instagram-meta-token
-# Transient provider failures are retried up to this many attempts (30 s, 2 min, 8 min, 30 min between them) before the operation is reported unavailable. These are the defaults, stated so a deployment can see them.
-RATATOSKR__PUBLIC_RESOLUTION__MAX_ATTEMPTS=5
-RATATOSKR__PUBLIC_RESOLUTION__BATCH_SIZE=8
-RATATOSKR__PUBLIC_RESOLUTION__POLL_INTERVAL_MS=2000
 
 # A social.source.removed.v1 fact is kept and published again until Knowledge acknowledges it, because the events stream drops its oldest messages after 7 days or at 1 GiB. The first repeat is sent RESEND_AFTER_SECONDS after the original (30 to 86400), and each later wait doubles up to RESEND_CAP_SECONDS (at least RESEND_AFTER_SECONDS, at most 604800). The stream collapses a repeated message id inside its 120 second duplicate window, so a delay below 120 only changes the log; the default 600 is deliberate and 30 exists for tests.
 RATATOSKR__TOMBSTONE__RESEND_AFTER_SECONDS=600

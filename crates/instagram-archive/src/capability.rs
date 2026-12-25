@@ -39,8 +39,9 @@ impl AcquisitionMode {
     /// The capability matrix answer for this mode: the mode's support status
     /// and its authority ceiling. A lane reports `Planned` until the plan item
     /// implementing it flips its status with a reviewed test change;
-    /// `ExplicitCapture`, `PublicResolution`, and `OwnAccountSync` are
-    /// supported by their implemented ingestion lanes.
+    /// `ExplicitCapture`, `OwnAccountSync` and `DataExport` are supported by
+    /// their implemented ingestion lanes. The service asks Meta nothing about a
+    /// capture, so `PublicResolution` is not supported.
     #[must_use]
     pub fn capability(self) -> ModeCapability {
         let authority_ceiling = match self {
@@ -50,10 +51,10 @@ impl AcquisitionMode {
             Self::LegacyImport => SavedAuthority::LegacyObservation,
         };
         let status = match self {
-            Self::ExplicitCapture
-            | Self::PublicResolution
-            | Self::OwnAccountSync
-            | Self::DataExport => SupportStatus::Supported,
+            Self::ExplicitCapture | Self::OwnAccountSync | Self::DataExport => {
+                SupportStatus::Supported
+            }
+            Self::PublicResolution => SupportStatus::NotSupported,
             Self::LegacyImport => SupportStatus::Planned,
         };
         ModeCapability {
@@ -76,7 +77,7 @@ pub enum SupportStatus {
     Supported,
     /// Planned by an open implementation item; not exercisable yet.
     Planned,
-    /// No supported provider surface exists; the service will not pretend.
+    /// No supported provider surface exists, or this service does not use it.
     NotSupported,
 }
 
@@ -146,138 +147,6 @@ pub const NATIVE_SAVED_LIST_SYNC: NativeSavedSupport = NativeSavedSupport {
     status: SupportStatus::NotSupported,
     reason: "no supported provider surface exposes the personal Saved list",
 };
-
-/// What Instagram last reported about a source's existence.
-///
-/// Kept strictly apart from [`PreservationState`]: this column records the
-/// platform's side, never what Ratatoskr holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum UpstreamStatus {
-    /// The source resolved normally when last observed.
-    Available,
-    /// The source failed to resolve; deletion is not proven.
-    Unavailable,
-    /// The provider stated or implied the source no longer exists.
-    Deleted,
-    /// The source exists but denies anonymous access.
-    Private,
-    /// No usable observation exists yet.
-    Unknown,
-}
-
-/// One availability observation, at the resolution the resolver reported it.
-///
-/// Mirrors the `availability_observations.availability` CHECK vocabulary: finer
-/// than [`UpstreamStatus`] because the distinction matters for retry policy and
-/// honesty, collapsible into it for the media row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum AvailabilityObservationKind {
-    /// Resolved normally.
-    Available,
-    /// Failed to resolve without a proven cause.
-    Unavailable,
-    /// Provider stated or implied the source is gone.
-    Deleted,
-    /// Exists but denies anonymous access.
-    Private,
-    /// Failed transiently; retrying later may succeed.
-    TemporarilyUnavailable,
-    /// URL shape this resolver does not handle.
-    Unsupported,
-    /// Resolution attempted and failed before classification was possible.
-    ResolutionFailed,
-}
-
-impl AvailabilityObservationKind {
-    /// Every observation kind, mirroring the schema CHECK exactly.
-    pub const ALL: [AvailabilityObservationKind; 7] = [
-        AvailabilityObservationKind::Available,
-        AvailabilityObservationKind::Unavailable,
-        AvailabilityObservationKind::Deleted,
-        AvailabilityObservationKind::Private,
-        AvailabilityObservationKind::TemporarilyUnavailable,
-        AvailabilityObservationKind::Unsupported,
-        AvailabilityObservationKind::ResolutionFailed,
-    ];
-
-    /// The `snake_case` wire value stored in
-    /// `availability_observations.availability`, equal to the schema CHECK
-    /// vocabulary value for value.
-    #[must_use]
-    pub const fn wire_value(self) -> &'static str {
-        match self {
-            Self::Available => "available",
-            Self::Unavailable => "unavailable",
-            Self::Deleted => "deleted",
-            Self::Private => "private",
-            Self::TemporarilyUnavailable => "temporarily_unavailable",
-            Self::Unsupported => "unsupported",
-            Self::ResolutionFailed => "resolution_failed",
-        }
-    }
-
-    /// Collapse an observation into the media-row upstream status.
-    ///
-    /// Private and transient failures collapse to `unavailable` — being denied
-    /// access or rate-limited is evidence about access, never about existence —
-    /// while unsupported URL shapes and failed resolutions, which learned
-    /// nothing, collapse to `unknown`.
-    #[must_use]
-    pub fn collapse_to_media_status(self) -> UpstreamStatus {
-        match self {
-            Self::Available => UpstreamStatus::Available,
-            Self::Unavailable | Self::TemporarilyUnavailable | Self::Private => {
-                UpstreamStatus::Unavailable
-            }
-            Self::Deleted => UpstreamStatus::Deleted,
-            Self::Unsupported | Self::ResolutionFailed => UpstreamStatus::Unknown,
-        }
-    }
-}
-
-/// What Ratatoskr holds locally for a source.
-///
-/// Independent of [`UpstreamStatus`] by construction: observing deletion
-/// upstream never demotes content already preserved, and nothing here implies
-/// anything about what the platform currently serves.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum PreservationState {
-    /// Media bytes and metadata preserved locally.
-    ContentPreserved,
-    /// Metadata and raw evidence preserved; media bytes not archived.
-    MetadataOnly,
-    /// Only a user-uploaded artifact is held, with its own provenance.
-    UserArtifactOnly,
-    /// Nothing beyond the capture record itself.
-    NothingPreserved,
-}
-
-impl PreservationState {
-    /// Every preservation state.
-    pub const ALL: [PreservationState; 4] = [
-        PreservationState::ContentPreserved,
-        PreservationState::MetadataOnly,
-        PreservationState::UserArtifactOnly,
-        PreservationState::NothingPreserved,
-    ];
-}
-
-/// Apply an availability observation to a preservation state.
-///
-/// The rule is identity on purpose: observations describe what the platform
-/// reported, and no observation — including a proven deletion — is evidence
-/// about what Ratatoskr preserved. Demotion happens only through explicit user
-/// action, so absence in a later export or a failed resolution can never delete
-/// an archived capture (`AGENTS.md`, "absence-in-export never causing
-/// deletion").
-#[must_use]
-pub fn retention_after_observation(
-    current: PreservationState,
-    observed: AvailabilityObservationKind,
-) -> PreservationState {
-    let _ = observed;
-    current
-}
 
 #[cfg(test)]
 mod data_export_tests {

@@ -109,6 +109,7 @@ impl Database {
         .bind(removed_at)
         .execute(&mut *transaction)
         .await?;
+        crate::capture_text::erase(&mut transaction, capture_id).await?;
         sqlx::query("delete from instagram_archive.library_posts where capture_id = $1")
             .bind(capture_id)
             .execute(&mut *transaction)

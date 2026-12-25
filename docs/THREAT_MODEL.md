@@ -9,8 +9,10 @@ OAuth credentials, professional account data, captures/notes, private/unavailabl
 - **Credential theft/account mix-up:** unpredictable state, exact owner/redirect binding, one-time
   Platform relay claim, optional provider-correct PKCE, and AES-256-GCM envelopes authenticated to
   key version, account/flow identity, and token kind. Secrets are redacted from config and errors.
-- **Privacy bypass/hidden scraping:** prohibit passwords/cookies/hidden endpoints; use supported APIs/public resolution and explicit uploads only.
-- **Malicious URL/redirect:** strict Instagram URL classification, safe HTTP behavior, no local-network fetch.
+- **Privacy bypass/hidden scraping:** prohibit passwords/cookies/hidden endpoints; use official APIs for the own account, and what the user sends, only.
+- **Malicious URL/redirect:** strict Instagram URL classification. The service never fetches a captured URL.
+- **Captured text shown to another user, or logged:** the text belongs to the capture of one owner, a
+  redacting type carries it, and no log line, metric or error holds it. A removal erases it.
 - **Archive/zip bomb/path traversal:** authenticate before polling the body; stream/hash under an
   exact body cap into private create-new staging; publish a verified no-overwrite BlobRef; preflight
   central/local headers; reject traversal, absolute/backslash/ambiguous/duplicate names, symlinks,
@@ -23,15 +25,9 @@ OAuth credentials, professional account data, captures/notes, private/unavailabl
 - **Export media execution/expansion:** the raw ZIP is retained, but referenced media is never
   decoded, fetched, executed, or represented as a separately archived media BlobRef.
 - **Sensitive media leak:** owner authorization, protected BlobStore, safe events/logs, retention/deletion propagation.
-- **Unbounded or unauthorized media retention:** references are the default; byte archival requires
-  explicit action, rights and URL-lifetime evidence, HTTPS/type/size checks, finite object/owner
-  budgets, and digest verification before attachment. Shared digests are never deleted while any
-  database-wide reference remains.
 - **Incomplete privacy deletion or resurrection:** a closed owned-data/blob inventory, target lock,
-  atomic SQL/audit/local-removal/outbox/blob-task commit, idempotent replay, and Knowledge completion
+  atomic SQL/audit/local-removal/outbox commit, idempotent replay, and Knowledge completion
   guard cover capture and connection deletion. Audit/event payloads retain no content or credentials.
-- **Re-resolution budget escape or deletion race:** eligibility excludes permanent/private/old/not-due
-  state; owner and local-removal state plus every finite budget are rechecked immediately before I/O.
 - **Parser reprocessing destroys prior evidence:** exact receipt/parser registration, state and plan
   fingerprints, read-only dry-run, bounded checkpoints, replay, and omission-as-retained-state prevent
   destructive reinterpretation. Real-export compatibility remains unproved by synthetic fixtures.

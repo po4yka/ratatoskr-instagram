@@ -292,8 +292,8 @@ async fn duplicate_delivery_reuses_one_capture_and_one_inbox_claim() {
         .expect("the disposable database is removed");
 }
 
-/// One stored operation row: `(operation_id, command_id, capture_id, user_ref, reported)`.
-type OperationRow = (uuid::Uuid, uuid::Uuid, uuid::Uuid, uuid::Uuid, bool);
+/// One stored operation row: `(operation_id, command_id, capture_id, user_ref)`.
+type OperationRow = (uuid::Uuid, uuid::Uuid, uuid::Uuid, uuid::Uuid);
 
 #[expect(
     clippy::expect_used,
@@ -301,7 +301,7 @@ type OperationRow = (uuid::Uuid, uuid::Uuid, uuid::Uuid, uuid::Uuid, bool);
 )]
 async fn operation_rows(test: &TestDatabase) -> Vec<OperationRow> {
     sqlx::query_as(
-        "select operation_id, command_id, capture_id, user_ref, reported_at is not null \
+        "select operation_id, command_id, capture_id, user_ref \
          from instagram_archive.capture_operations order by created_at, operation_id",
     )
     .fetch_all(test.database.pool())
@@ -324,7 +324,7 @@ async fn report_rows(test: &TestDatabase) -> Vec<serde_json::Value> {
 }
 
 #[tokio::test]
-async fn ingest_records_the_operation_and_queues_a_report() {
+async fn ingest_records_the_operation_and_ends_it() {
     let test = TestDatabase::create()
         .await
         .expect("a disposable Instagram archive database");
@@ -344,22 +344,11 @@ async fn ingest_records_the_operation_and_queues_a_report() {
             uuid::Uuid::parse_str(COMMAND_ID).expect("fixed command UUID"),
             capture_id,
             uuid::Uuid::parse_str(USER_ID).expect("fixed user UUID"),
-            false,
         )],
-        "intake records the operation, unreported"
+        "intake records the operation"
     );
-    let due: bool = sqlx::query_scalar(
-        "select next_resolution_at is not null from instagram_archive.captures \
-         where capture_id = $1",
-    )
-    .bind(capture_id)
-    .fetch_one(test.database.pool())
-    .await
-    .expect("the capture is readable");
-    assert!(due, "intake makes the capture due for resolution");
-
     let reports = report_rows(&test).await;
-    assert_eq!(reports.len(), 1, "exactly one queued report");
+    assert_eq!(reports.len(), 1, "exactly one report");
     let envelope = &reports[0];
     assert_eq!(envelope["tenant_id"], format!("user:{USER_ID}"));
     assert_eq!(
@@ -369,8 +358,8 @@ async fn ingest_records_the_operation_and_queues_a_report() {
     assert_eq!(envelope["causation_id"], format!("command:{COMMAND_ID}"));
     assert_eq!(envelope["aggregate_id"], format!("capture:{capture_id}"));
     assert_eq!(envelope["producer"], "ratatoskr-instagram");
-    assert_eq!(envelope["payload"]["status"], "queued");
-    assert_eq!(envelope["payload"]["stage"], "capture_queued");
+    assert_eq!(envelope["payload"]["status"], "succeeded");
+    assert_eq!(envelope["payload"]["stage"], "capture_preserved");
     assert_eq!(envelope["payload"]["operation_id"], OPERATION_ID);
 
     let (aggregate_type, aggregate_id): (String, uuid::Uuid) = sqlx::query_as(
@@ -400,7 +389,7 @@ async fn ingest_records_the_operation_and_queues_a_report() {
 }
 
 #[tokio::test]
-async fn a_second_operation_shares_the_capture_and_resets_an_unavailable_one() {
+async fn a_second_operation_shares_the_capture() {
     let test = TestDatabase::create()
         .await
         .expect("a disposable Instagram archive database");
@@ -409,14 +398,6 @@ async fn a_second_operation_shares_the_capture_and_resets_an_unavailable_one() {
         deliver(&test, &instagram_command("instagram", permalink)).await,
         Disposition::Done
     );
-    sqlx::query(
-        "update instagram_archive.captures \
-         set status = 'unavailable', resolution_attempts = 3, next_resolution_at = null",
-    )
-    .execute(test.database.pool())
-    .await
-    .expect("the capture is forced unavailable");
-
     assert_eq!(
         deliver(
             &test,
@@ -439,21 +420,7 @@ async fn a_second_operation_shares_the_capture_and_resets_an_unavailable_one() {
         SECOND_OPERATION_ID,
         "the second operation is recorded"
     );
-    let (status, attempts, due): (String, i32, bool) = sqlx::query_as(
-        "select status, resolution_attempts, next_resolution_at is not null \
-         from instagram_archive.captures",
-    )
-    .fetch_one(test.database.pool())
-    .await
-    .expect("the capture is readable");
-    assert_eq!(status, "accepted", "a new acquisition reopens the capture");
-    assert_eq!(attempts, 0);
-    assert!(due);
-    assert_eq!(
-        report_rows(&test).await.len(),
-        2,
-        "each operation is queued"
-    );
+    assert_eq!(report_rows(&test).await.len(), 2, "each operation ends");
     test.cleanup()
         .await
         .expect("the disposable database is removed");

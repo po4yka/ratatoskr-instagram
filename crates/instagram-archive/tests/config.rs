@@ -10,13 +10,6 @@ use ratatoskr_instagram_archive::{Config, StorageConfig};
 /// The broker endpoint the minimal valid configuration names.
 const BUS_URL: (&str, &str) = ("RATATOSKR__BUS__URL", "nats://127.0.0.1:4222");
 
-/// The resolution token path every valid configuration with a bus must carry; the file itself is
-/// only read at process startup, so it need not exist here.
-const TOKEN_PATH: (&str, &str) = (
-    "RATATOSKR__PUBLIC_RESOLUTION__ACCESS_TOKEN_PATH",
-    "/run/secrets/instagram-oembed-token",
-);
-
 #[test]
 fn missing_bus_configuration_is_refused() {
     let error = Config::from_environment(Vec::<(String, String)>::new())
@@ -30,17 +23,13 @@ fn api_listen_address_override_is_honored_and_non_loopback_refused() {
     let config = Config::from_environment([
         ("RATATOSKR__API__LISTEN_ADDRESS", "127.0.0.1:9183"),
         BUS_URL,
-        TOKEN_PATH,
     ])
     .expect("a loopback override must load");
     assert_eq!(config.api.listen_address.to_string(), "127.0.0.1:9183");
 
-    let error = Config::from_environment([
-        ("RATATOSKR__API__LISTEN_ADDRESS", "10.0.0.9:9183"),
-        BUS_URL,
-        TOKEN_PATH,
-    ])
-    .expect_err("the product listener is loopback-only like the operator one");
+    let error =
+        Config::from_environment([("RATATOSKR__API__LISTEN_ADDRESS", "10.0.0.9:9183"), BUS_URL])
+            .expect_err("the product listener is loopback-only like the operator one");
     let rendered = error.to_string();
     assert!(
         rendered.contains("RATATOSKR__API__LISTEN_ADDRESS"),
@@ -52,12 +41,8 @@ fn api_listen_address_override_is_honored_and_non_loopback_refused() {
 
 #[test]
 fn unknown_prefixed_key_is_refused_naming_the_key() {
-    let error = Config::from_environment([
-        ("RATATOSKR__NOT_A_SECTION__VALUE", "1"),
-        BUS_URL,
-        TOKEN_PATH,
-    ])
-    .expect_err("an unknown key must be refused");
+    let error = Config::from_environment([("RATATOSKR__NOT_A_SECTION__VALUE", "1"), BUS_URL])
+        .expect_err("an unknown key must be refused");
 
     let rendered = error.to_string();
     assert!(
@@ -76,7 +61,6 @@ fn multiple_violations_are_reported_together_without_values() {
         ("RATATOSKR__ADMIN__LISTEN_ADDRESS", "10.0.0.1:9082"),
         ("RATATOSKR__LIMITS__DATABASE_CONNECTIONS", "0"),
         BUS_URL,
-        TOKEN_PATH,
     ])
     .expect_err("two independent violations must both be refused");
 
@@ -102,7 +86,6 @@ fn malformed_database_url_is_refused() {
     let error = Config::from_environment([
         ("RATATOSKR__STORAGE__DATABASE_URL", "not a url at all"),
         BUS_URL,
-        TOKEN_PATH,
     ])
     .expect_err("a malformed database URL must be refused");
 
@@ -118,7 +101,6 @@ fn recognized_override_changes_exactly_its_own_field() {
             "postgres://instagram:instagram@127.0.0.1:5436/instagram",
         ),
         BUS_URL,
-        TOKEN_PATH,
     ])
     .expect("valid overrides must load");
 
@@ -157,7 +139,6 @@ fn debug_rendering_of_storage_redacts_the_database_url() {
 fn complete_oauth_environment() -> Vec<(&'static str, &'static str)> {
     vec![
         BUS_URL,
-        TOKEN_PATH,
         ("RATATOSKR__OAUTH__ENABLED", "true"),
         ("RATATOSKR__OAUTH__CLIENT_ID", "123456789"),
         ("RATATOSKR__OAUTH__CLIENT_SECRET", "synthetic-client-secret"),
@@ -184,9 +165,8 @@ fn complete_oauth_environment() -> Vec<(&'static str, &'static str)> {
 
 #[test]
 fn oauth_disabled_accepts_missing_secrets() {
-    let config =
-        Config::from_environment([BUS_URL, TOKEN_PATH, ("RATATOSKR__OAUTH__ENABLED", "false")])
-            .expect("disabled OAuth needs no provider credentials");
+    let config = Config::from_environment([BUS_URL, ("RATATOSKR__OAUTH__ENABLED", "false")])
+        .expect("disabled OAuth needs no provider credentials");
     assert!(!config.oauth.enabled);
     assert!(config.oauth.client_secret.is_none());
     assert!(config.oauth.keyring.is_none());
@@ -250,8 +230,8 @@ fn production_provider_hosts_cannot_be_overridden() {
 
 #[test]
 fn own_media_scheduler_is_disabled_by_default_and_rejects_unbounded_limits() {
-    let defaults = Config::from_environment([BUS_URL, TOKEN_PATH])
-        .expect("configuration with the mandatory bus loads");
+    let defaults =
+        Config::from_environment([BUS_URL]).expect("configuration with the mandatory bus loads");
     assert!(!defaults.own_media.enabled);
 
     let mut entries = complete_oauth_environment();
@@ -271,7 +251,7 @@ fn own_media_scheduler_is_disabled_by_default_and_rejects_unbounded_limits() {
 fn data_export_configuration_is_disabled_strict_and_secret_free() {
     const OWNER: &str = "018f1a2b-3c4d-7e6f-8a9b-0c1d2e3f4a5b";
     const TOKEN: &str = "synthetic-owner-token-abcdefghijklmnopqrstuvwxyz";
-    let defaults = Config::from_environment([BUS_URL, TOKEN_PATH])
+    let defaults = Config::from_environment([BUS_URL])
         .expect("the mandatory bus with disabled Data Export loads");
     assert!(!defaults.data_export.enabled);
     assert!(
@@ -281,12 +261,9 @@ fn data_export_configuration_is_disabled_strict_and_secret_free() {
             .is_none()
     );
 
-    let incomplete = Config::from_environment([
-        BUS_URL,
-        TOKEN_PATH,
-        ("RATATOSKR__DATA_EXPORT__ENABLED", "true"),
-    ])
-    .expect_err("enabled Data Export must require both roots and credentials");
+    let incomplete =
+        Config::from_environment([BUS_URL, ("RATATOSKR__DATA_EXPORT__ENABLED", "true")])
+            .expect_err("enabled Data Export must require both roots and credentials");
     let incomplete_rendered = incomplete.to_string();
     assert!(incomplete_rendered.contains("DATA_EXPORT__BLOB_ROOT"));
     assert!(incomplete_rendered.contains("DATA_EXPORT__STAGING_ROOT"));
@@ -294,7 +271,6 @@ fn data_export_configuration_is_disabled_strict_and_secret_free() {
 
     let valid = Config::from_environment([
         BUS_URL,
-        TOKEN_PATH,
         ("RATATOSKR__DATA_EXPORT__ENABLED", "true"),
         (
             "RATATOSKR__DATA_EXPORT__BLOB_ROOT",
@@ -347,241 +323,48 @@ fn data_export_configuration_is_disabled_strict_and_secret_free() {
         );
     }
 
-    let unknown = Config::from_environment([
-        BUS_URL,
-        TOKEN_PATH,
-        ("RATATOSKR__DATA_EXPORT__UNBOUNDED", "true"),
-    ])
-    .expect_err("unknown Data Export keys stay closed");
+    let unknown =
+        Config::from_environment([BUS_URL, ("RATATOSKR__DATA_EXPORT__UNBOUNDED", "true")])
+            .expect_err("unknown Data Export keys stay closed");
     assert!(unknown.to_string().contains("DATA_EXPORT__UNBOUNDED"));
 }
 
 #[test]
-fn item9_workers_require_disabled_or_finite_nonzero_budgets() {
-    let defaults = Config::from_environment([BUS_URL, TOKEN_PATH])
-        .expect("item-9 capabilities are safely disabled by default");
+fn reprocessing_requires_a_finite_nonzero_budget() {
+    const ENABLED: (&str, &str) = ("RATATOSKR__REPROCESSING__ENABLED", "true");
+    let defaults =
+        Config::from_environment([BUS_URL]).expect("reprocessing is disabled by default");
     let defaults = serde_json::to_value(defaults).expect("effective config serializes");
-    for section in [
-        "media_retention",
-        "blob_deletion",
-        "re_resolution",
-        "reprocessing",
-    ] {
-        assert_eq!(
-            defaults[section]["enabled"], false,
-            "{section} must be explicitly disabled by default"
-        );
-    }
+    assert_eq!(defaults["reprocessing"]["enabled"], false);
 
-    for enabled_key in [
-        "RATATOSKR__MEDIA_RETENTION__ENABLED",
-        "RATATOSKR__BLOB_DELETION__ENABLED",
-        "RATATOSKR__RE_RESOLUTION__ENABLED",
-        "RATATOSKR__REPROCESSING__ENABLED",
-    ] {
-        let error = Config::from_environment([BUS_URL, TOKEN_PATH, (enabled_key, "true")])
-            .expect_err("an enabled capability requires every reviewed finite guard");
-        assert!(
-            error.to_string().contains(enabled_key),
-            "the enabled section must be identified: {error}"
-        );
-    }
+    let error = Config::from_environment([BUS_URL, ENABLED])
+        .expect_err("an enabled capability requires its finite guard");
+    assert!(error.to_string().contains(ENABLED.0), "{error}");
 
-    let invalid = Config::from_environment([
+    let error = Config::from_environment([
         BUS_URL,
-        TOKEN_PATH,
-        ("RATATOSKR__MEDIA_RETENTION__ENABLED", "true"),
-        ("RATATOSKR__MEDIA_RETENTION__MAX_OBJECT_BYTES", "0"),
-        (
-            "RATATOSKR__MEDIA_RETENTION__MAX_OWNER_BYTES",
-            "999999999999999",
-        ),
-        ("RATATOSKR__MEDIA_RETENTION__MAX_URL_LIFETIME_SECONDS", "0"),
-        ("RATATOSKR__BLOB_DELETION__ENABLED", "true"),
-        ("RATATOSKR__BLOB_DELETION__POLL_INTERVAL_MS", "0"),
-        ("RATATOSKR__BLOB_DELETION__BATCH_SIZE", "999999"),
-        ("RATATOSKR__BLOB_DELETION__MAX_ATTEMPTS", "0"),
-        ("RATATOSKR__RE_RESOLUTION__ENABLED", "true"),
-        ("RATATOSKR__RE_RESOLUTION__RECENCY_WINDOW_SECONDS", "0"),
-        ("RATATOSKR__RE_RESOLUTION__ITEM_BUDGET", "10"),
-        ("RATATOSKR__RE_RESOLUTION__REQUEST_BUDGET", "11"),
-        ("RATATOSKR__RE_RESOLUTION__RESPONSE_BYTE_BUDGET", "0"),
-        ("RATATOSKR__RE_RESOLUTION__DURATION_BUDGET_MS", "0"),
-        ("RATATOSKR__RE_RESOLUTION__CONCURRENCY_LIMIT", "11"),
-        ("RATATOSKR__RE_RESOLUTION__PROVIDER_CALL_BUDGET", "12"),
-        ("RATATOSKR__REPROCESSING__ENABLED", "true"),
+        ENABLED,
         (
             "RATATOSKR__REPROCESSING__MAX_ITEMS_PER_INVOCATION",
             "999999",
         ),
     ])
-    .expect_err("zero, unbounded, and inconsistent guards must fail closed");
-    let rendered = invalid.to_string();
-    for section in [
-        "MEDIA_RETENTION",
-        "BLOB_DELETION",
-        "RE_RESOLUTION",
-        "REPROCESSING",
-    ] {
-        assert!(rendered.contains(section), "missing {section}: {rendered}");
-    }
+    .expect_err("an unbounded guard is refused");
+    assert!(error.to_string().contains("REPROCESSING"), "{error}");
 
     let valid = Config::from_environment([
         BUS_URL,
-        TOKEN_PATH,
-        ("RATATOSKR__MEDIA_RETENTION__ENABLED", "true"),
-        ("RATATOSKR__MEDIA_RETENTION__MAX_OBJECT_BYTES", "10485760"),
-        ("RATATOSKR__MEDIA_RETENTION__MAX_OWNER_BYTES", "104857600"),
-        (
-            "RATATOSKR__MEDIA_RETENTION__MAX_URL_LIFETIME_SECONDS",
-            "3600",
-        ),
-        ("RATATOSKR__BLOB_DELETION__ENABLED", "true"),
-        ("RATATOSKR__BLOB_DELETION__POLL_INTERVAL_MS", "1000"),
-        ("RATATOSKR__BLOB_DELETION__BATCH_SIZE", "16"),
-        ("RATATOSKR__BLOB_DELETION__MAX_ATTEMPTS", "5"),
-        ("RATATOSKR__RE_RESOLUTION__ENABLED", "true"),
-        ("RATATOSKR__RE_RESOLUTION__RECENCY_WINDOW_SECONDS", "604800"),
-        ("RATATOSKR__RE_RESOLUTION__ITEM_BUDGET", "100"),
-        ("RATATOSKR__RE_RESOLUTION__REQUEST_BUDGET", "50"),
-        ("RATATOSKR__RE_RESOLUTION__RESPONSE_BYTE_BUDGET", "10485760"),
-        ("RATATOSKR__RE_RESOLUTION__DURATION_BUDGET_MS", "30000"),
-        ("RATATOSKR__RE_RESOLUTION__CONCURRENCY_LIMIT", "4"),
-        ("RATATOSKR__RE_RESOLUTION__PROVIDER_CALL_BUDGET", "50"),
-        ("RATATOSKR__REPROCESSING__ENABLED", "true"),
+        ENABLED,
         ("RATATOSKR__REPROCESSING__MAX_ITEMS_PER_INVOCATION", "1000"),
     ])
-    .expect("reviewed finite item-9 guards load");
+    .expect("a finite guard loads");
     let valid = serde_json::to_value(valid).expect("effective config serializes");
-    assert_eq!(valid["re_resolution"]["request_budget"], 50);
     assert_eq!(valid["reprocessing"]["max_items_per_invocation"], 1_000);
 }
 
 #[test]
-fn public_resolution_requires_a_token_path_when_the_bus_is_configured() {
-    let error = Config::from_environment([BUS_URL])
-        .expect_err("a consumer without a resolution surface can never finish its work");
-    let violation = error
-        .violations
-        .iter()
-        .find(|violation| violation.key == "RATATOSKR__PUBLIC_RESOLUTION__ACCESS_TOKEN_PATH")
-        .expect("the missing key is named");
-    assert!(violation.rule.contains("required"), "{}", violation.rule);
-}
-
-#[test]
-fn public_resolution_defaults_and_overrides_are_bounded() {
-    let defaults = Config::from_environment([BUS_URL, TOKEN_PATH])
-        .expect("the minimal resolution configuration loads");
-    let resolution = &defaults.public_resolution;
-    assert_eq!(
-        resolution.endpoint,
-        "https://graph.facebook.com/v25.0/instagram_oembed"
-    );
-    assert_eq!(resolution.max_attempts, 5);
-    assert_eq!(resolution.batch_size, 8);
-    assert_eq!(resolution.poll_interval_ms, 2_000);
-
-    let tuned = Config::from_environment([
-        BUS_URL,
-        TOKEN_PATH,
-        (
-            "RATATOSKR__PUBLIC_RESOLUTION__ENDPOINT",
-            "https://graph.instagram.com/v25.0/instagram_oembed",
-        ),
-        ("RATATOSKR__PUBLIC_RESOLUTION__MAX_ATTEMPTS", "3"),
-        ("RATATOSKR__PUBLIC_RESOLUTION__BATCH_SIZE", "2"),
-        ("RATATOSKR__PUBLIC_RESOLUTION__POLL_INTERVAL_MS", "500"),
-    ])
-    .expect("every override is within range");
-    assert_eq!(tuned.public_resolution.max_attempts, 3);
-    assert_eq!(tuned.public_resolution.batch_size, 2);
-    assert_eq!(tuned.public_resolution.poll_interval_ms, 500);
-
-    for (key, value) in [
-        ("RATATOSKR__PUBLIC_RESOLUTION__MAX_ATTEMPTS", "0"),
-        ("RATATOSKR__PUBLIC_RESOLUTION__BATCH_SIZE", "0"),
-        ("RATATOSKR__PUBLIC_RESOLUTION__POLL_INTERVAL_MS", "0"),
-        (
-            "RATATOSKR__PUBLIC_RESOLUTION__ACCESS_TOKEN_PATH",
-            "relative/token",
-        ),
-    ] {
-        let error = Config::from_environment([BUS_URL, TOKEN_PATH, (key, value)])
-            .expect_err("an out-of-range value is refused");
-        assert!(error.to_string().contains(key), "{error}");
-    }
-}
-
-#[test]
-fn public_resolution_endpoint_is_https_on_a_meta_graph_host() {
-    for endpoint in [
-        "http://graph.facebook.com/v25.0/instagram_oembed",
-        "https://example.com/v25.0/instagram_oembed",
-        "https://graph.facebook.com.evil.test/v25.0/instagram_oembed",
-        "https://user:REDACTED@graph.facebook.com/v25.0/instagram_oembed",
-        "https://graph.facebook.com/v25.0/instagram_oembed?access_token=x",
-        "not a url",
-    ] {
-        let error = Config::from_environment([
-            BUS_URL,
-            TOKEN_PATH,
-            ("RATATOSKR__PUBLIC_RESOLUTION__ENDPOINT", endpoint),
-        ])
-        .expect_err("a non-Graph endpoint is refused");
-        let rendered = error.to_string();
-        assert!(
-            rendered.contains("RATATOSKR__PUBLIC_RESOLUTION__ENDPOINT"),
-            "{rendered}"
-        );
-        assert!(
-            !rendered.contains("REDACTED"),
-            "values never render: {rendered}"
-        );
-    }
-}
-
-#[test]
-fn public_resolution_reads_the_token_from_its_file_and_never_renders_it() {
-    let directory = std::env::temp_dir().join(format!("instagram-token-{}", uuid::Uuid::now_v7()));
-    std::fs::create_dir_all(&directory).expect("a scratch directory");
-    let token_path = directory.join("token");
-    std::fs::write(&token_path, "file-token-value\n").expect("the token file");
-    let config = Config::from_environment([
-        BUS_URL,
-        (
-            "RATATOSKR__PUBLIC_RESOLUTION__ACCESS_TOKEN_PATH",
-            token_path.to_str().expect("a UTF-8 temp path"),
-        ),
-    ])
-    .expect("the configuration loads");
-    let token = config
-        .public_resolution
-        .load_access_token()
-        .expect("the file is read");
-    assert_eq!(
-        token.expose_secret(),
-        "file-token-value",
-        "trailing newline is trimmed"
-    );
-    assert!(!format!("{config:?}").contains("file-token-value"));
-
-    std::fs::write(&token_path, "\n").expect("an empty token file");
-    let error = config
-        .public_resolution
-        .load_access_token()
-        .expect_err("an empty token is refused");
-    assert!(
-        error
-            .to_string()
-            .contains("RATATOSKR__PUBLIC_RESOLUTION__ACCESS_TOKEN_PATH")
-    );
-    std::fs::remove_dir_all(&directory).expect("the scratch directory is removed");
-}
-
-#[test]
 fn the_tombstone_timing_is_strict_configuration() {
-    let defaults = Config::from_environment([BUS_URL, TOKEN_PATH]).expect("the defaults load");
+    let defaults = Config::from_environment([BUS_URL]).expect("the defaults load");
     assert_eq!(
         (
             defaults.tombstone.resend_after_seconds,
@@ -594,7 +377,6 @@ fn the_tombstone_timing_is_strict_configuration() {
         ("RATATOSKR__TOMBSTONE__RESEND_AFTER_SECONDS", "45"),
         ("RATATOSKR__TOMBSTONE__RESEND_CAP_SECONDS", "90"),
         BUS_URL,
-        TOKEN_PATH,
     ])
     .expect("an in-range timing loads");
     assert_eq!(
@@ -613,7 +395,6 @@ fn the_tombstone_timing_is_strict_configuration() {
             ("RATATOSKR__TOMBSTONE__RESEND_AFTER_SECONDS", after),
             ("RATATOSKR__TOMBSTONE__RESEND_CAP_SECONDS", cap),
             BUS_URL,
-            TOKEN_PATH,
         ])
         .expect("the documented bounds are accepted");
     }
@@ -630,7 +411,7 @@ fn the_tombstone_timing_is_strict_configuration() {
         ),
         ("RATATOSKR__TOMBSTONE__RESEND_CAP_SECONDS", "-1", None),
     ] {
-        let mut entries = vec![(key, value), BUS_URL, TOKEN_PATH];
+        let mut entries = vec![(key, value), BUS_URL];
         entries.extend(other);
         let error =
             Config::from_environment(entries).expect_err("an out-of-range timing is refused");
