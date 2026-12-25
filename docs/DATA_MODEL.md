@@ -6,7 +6,7 @@
   row of `raw_records`; a media row is a reference, never stored bytes.
 - `captures`, canonical URLs, acquisition, saved authority, captured time, notes/collection references.
 - `capture_texts` keeps each different text that the browser extension sent for a capture, with its
-  hash and its `captured_at`; the newest one is current.
+  hash, its `captured_at` and the `issued_at` of its command; the newest `issued_at` is current.
 - `library_posts` lists each captured or imported source of an owner once, under its
   `social_source_id`, with the immutable time that orders the read routes.
 - `export_snapshots` owns immutable owner/digest receipts and the archive BlobRef;

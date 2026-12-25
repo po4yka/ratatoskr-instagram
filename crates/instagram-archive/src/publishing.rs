@@ -317,9 +317,7 @@ async fn build_snapshot(
     } else {
         acquisition_from_token(capture_id, &acquisition_wire)?
     };
-    let observed_at = text
-        .as_ref()
-        .map_or(captured_at, |text| captured_at.max(text.captured_at));
+    let observed_at = text.as_ref().map_or(captured_at, |text| text.captured_at);
     let mut warnings = vec![media_warning()];
     if text.is_none() {
         warnings.push(text_warning());

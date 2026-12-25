@@ -179,15 +179,16 @@ comment on table instagram_archive.captures is
 -- ---------------------------------------------------------------------------------------------
 --
 -- The text of the post as the browser extension of the owner read it from the open page. One row
--- for each distinct text of a capture. The row with the newest captured_at is current, and a later
--- receipt decides a tie; the other rows are history.
+-- for each distinct text of a capture. The row with the newest issued_at is current, and the hash
+-- decides a tie; the other rows are history. captured_at can be the clock of a browser, so it orders
+-- nothing.
 
 create table instagram_archive.capture_texts (
     capture_id  uuid        not null,
     text_hash   bytea       not null,
     body        text        not null,
     captured_at timestamptz not null,
-    received_at timestamptz not null,
+    issued_at   timestamptz not null,
     constraint capture_texts_pkey primary key (capture_id, text_hash),
     constraint capture_texts_capture_id_fkey foreign key (capture_id)
         references instagram_archive.captures (capture_id),
@@ -196,11 +197,11 @@ create table instagram_archive.capture_texts (
 );
 
 create index capture_texts_newest_idx
-    on instagram_archive.capture_texts (capture_id, captured_at desc, received_at desc);
+    on instagram_archive.capture_texts (capture_id, issued_at desc, text_hash desc);
 
 comment on table instagram_archive.capture_texts is
-    'Evidence of one owner, never shown to another. captured_at is the newest time at which the '
-    'device of the owner stated this text.';
+    'Evidence of one owner, never shown to another. issued_at is the time at which Platform '
+    'issued the newest command with this text, and captured_at is what the device stated in it.';
 
 -- ---------------------------------------------------------------------------------------------
 -- capture_operations

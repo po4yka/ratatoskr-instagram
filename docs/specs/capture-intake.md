@@ -50,9 +50,10 @@ A URL that is not such a permalink is refused with one reason, and it creates no
 - The text comes from the browser extension, which reads it from the page when the user clicks. Only a capture with the acquisition `browser_extension` can carry one. The service ignores a text that another acquisition carries.
 - The contract type limits a text to 65,536 bytes. A text of white space only counts as no text.
 - A text is evidence of the owner who sent it. It is stored with their capture, and no other owner sees it.
-- Each different text of a capture is one row of `capture_texts` with its hash and its `captured_at`. The text with the newest `captured_at` is the current one, and the others are history. Of two texts with one time, the one that arrived later is current.
-- A text that arrives again keeps its row and takes the newer `captured_at`. So an old text that the author restored becomes current again.
-- `captured_at` is the clock of the browser. A clock that is ahead keeps its text current until that time passes or a newer capture passes it.
+- Each different text of a capture is one row of `capture_texts` with its hash, its `captured_at` and the `issued_at` of its newest command. The text that Platform accepted last is the current one, and the others are history. The time of a command that Platform stamps (`issued_at` of the envelope) decides it. Of two texts with one time, the one with the greater hash is current.
+- So a command that waits in the bus does not take back the text of a later one, whatever the order of delivery.
+- A text that a later command states again keeps its row and takes the two times of that command. So an old text that the author restored becomes current again.
+- `captured_at` is the clock of the browser. It is shown as the time of the text and orders no texts.
 - A capture without a text never removes a known text. A saved link gets its text when the owner captures the post with the extension.
 - No log line, metric or error message holds a text.
 

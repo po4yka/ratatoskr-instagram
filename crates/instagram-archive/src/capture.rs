@@ -121,7 +121,8 @@ pub struct CaptureRequest {
     pub url: String,
     /// When the user performed the save, per the submitting client.
     pub captured_at: OffsetDateTime,
-    /// When Platform issued the request. It orders the request against a removal, because
+    /// When Platform issued the request. It orders the request against a removal and
+    /// its text against other texts, because
     /// `captured_at` can be the clock of a browser.
     pub issued_at: OffsetDateTime,
     /// Which Ratatoskr client delivered the capture.
@@ -302,9 +303,15 @@ pub(crate) async fn submit_capture_in_transaction(
     if let Some(text) = &request.text
         && request.client_source == ClientSource::BrowserExtension
     {
-        capture_text::store(transaction, record.capture_id, text, request.captured_at)
-            .await
-            .map_err(CaptureError::Persistence)?;
+        capture_text::store(
+            transaction,
+            record.capture_id,
+            text,
+            request.captured_at,
+            request.issued_at,
+        )
+        .await
+        .map_err(CaptureError::Persistence)?;
     }
 
     Ok(if created {

@@ -34,42 +34,47 @@ impl std::fmt::Debug for StatedText {
 pub(crate) struct CurrentText {
     /// The text as the device of the owner sent it.
     pub(crate) body: String,
-    /// The newest time at which that device stated it.
+    /// When that device read it, by its own clock.
     pub(crate) captured_at: OffsetDateTime,
 }
 
-/// Stores a text of `capture_id`. A text that is known already only takes a newer time.
+/// Stores a text of `capture_id`. A text that is known already takes the times of a newer command.
+///
+/// `issued_at` is the time of Platform and orders the texts. `captured_at` can be the clock of a
+/// browser, so it is evidence and orders nothing.
 pub(crate) async fn store(
     connection: &mut PgConnection,
     capture_id: Uuid,
     StatedText(body): &StatedText,
     captured_at: OffsetDateTime,
+    issued_at: OffsetDateTime,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         "insert into instagram_archive.capture_texts \
-         (capture_id, text_hash, body, captured_at, received_at) \
-         values ($1, $2, $3, $4, clock_timestamp()) \
+         (capture_id, text_hash, body, captured_at, issued_at) \
+         values ($1, $2, $3, $4, $5) \
          on conflict on constraint capture_texts_pkey do update \
-         set captured_at = excluded.captured_at, received_at = excluded.received_at \
-         where capture_texts.captured_at <= excluded.captured_at",
+         set captured_at = excluded.captured_at, issued_at = excluded.issued_at \
+         where capture_texts.issued_at < excluded.issued_at",
     )
     .bind(capture_id)
     .bind(Sha256::digest(body.as_bytes()).as_slice())
     .bind(body)
     .bind(captured_at)
+    .bind(issued_at)
     .execute(connection)
     .await?;
     Ok(())
 }
 
-/// The text of `capture_id` with the newest time. A later receipt decides a tie.
+/// The text of `capture_id` that Platform accepted last. The hash decides a tie.
 pub(crate) async fn current(
     connection: &mut PgConnection,
     capture_id: Uuid,
 ) -> Result<Option<CurrentText>, sqlx::Error> {
     let row: Option<(String, OffsetDateTime)> = sqlx::query_as(
         "select body, captured_at from instagram_archive.capture_texts \
-         where capture_id = $1 order by captured_at desc, received_at desc limit 1",
+         where capture_id = $1 order by issued_at desc, text_hash desc limit 1",
     )
     .bind(capture_id)
     .fetch_optional(connection)
