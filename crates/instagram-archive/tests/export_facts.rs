@@ -184,7 +184,7 @@ async fn an_import_goes_to_analysis_in_portions_and_the_newest_posts_go_first() 
         .await;
     assert!(lane.facts().await.is_empty(), "an import itself sends none");
 
-    let now = OffsetDateTime::now_utc();
+    let now = OffsetDateTime::UNIX_EPOCH;
     let publish = async |at| lane.store.publish_portion(2, at).await.expect("a portion");
     assert_eq!(publish(now).await, 3, "two of one owner, one of the other");
     assert_eq!(publish(now + Duration::minutes(59)).await, 0);
@@ -209,7 +209,7 @@ async fn an_import_goes_to_analysis_in_portions_and_the_newest_posts_go_first() 
 async fn the_newest_text_wins_and_a_missing_text_erases_none() {
     let lane = Lane::new().await;
     let id = export_source_identity(OWNER, "P1");
-    let mut hour = OffsetDateTime::now_utc();
+    let mut hour = OffsetDateTime::UNIX_EPOCH;
     let mut sent = Vec::new();
     for (seconds, label, caption, shown) in [
         (0, "Caption", "one", "one"),
