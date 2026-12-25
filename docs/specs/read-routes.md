@@ -39,7 +39,7 @@ What a user can read from the archive: their captured and imported posts, and th
 | `author` | The display author that a data export names. `null` for a capture, because the browser extension sends none |
 | `excerpt` | In a list: the first 280 characters of the text. `null` means that the archive has no text of the post |
 | `text` | In one post: the whole text. `null` means that the archive has no text of the post |
-| `collected_at` | The time of the capture, or the time that the export gives for its entry |
+| `collected_at` | The time at which Platform accepted the capture, or the time that the export gives for its entry. A second capture of the post does not change it |
 | `media` | The known media items: `type` (`image`, `video`, `carousel`, `reel`, `unknown`) and `archived`, which says whether the archive holds the bytes. Empty for a capture and for an entry of an export, because neither names one |
 | `acquisition` | `method` and `saved_authority` as the published facts carry them, and `data_export_id`, the first export that named the post, or `null` |
 | `availability` | `state` and `observed_at`. `available` with the time of the current text when the owner captured one, because the page showed the post then. `unknown` and `null` otherwise. Nobody asks Instagram about the post later |

@@ -93,7 +93,7 @@ ratatoskr-instagram-archive reprocess-export apply --owner UUID --run-id UUID --
 Both modes write exactly one newline-terminated JSON report to stdout and diagnostics only to
 stderr. Exit codes are `0` success, `1` operational/integrity failure, `2` invalid grammar, and `78`
 invalid configuration. Apply requires `RATATOSKR__REPROCESSING__ENABLED=true`; dry-run remains
-read-only. Legacy monolith import is intentionally absent and belongs to fleet cutover.
+read-only.
 
 Roll out against a freshly created development database with reprocessing off. Verify a dry-run
 first, then enable the apply lane while watching the closed lifecycle metrics.

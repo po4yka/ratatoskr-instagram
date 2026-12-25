@@ -321,6 +321,52 @@ async fn a_clock_that_is_ahead_does_not_hide_a_later_text() {
     cleanup(test).await;
 }
 
+/// The list has the order in which Platform accepted the posts, not the one of the clocks.
+#[tokio::test]
+async fn a_clock_that_is_ahead_does_not_hold_its_post_at_the_top() {
+    let test = TestDatabase::create().await.expect("a disposable database");
+    let ahead = "2026-08-28T12:01:00Z";
+    deliver(&test, with_text(1, "one", ahead)).await;
+    let other = "https://www.instagram.com/p/Another456/";
+    let right = "2026-08-27T12:01:59Z";
+    let two = json!({ "text": "two" });
+    let second = build(2, other, right, "2026-08-27T12:02:00Z", &two);
+    deliver(&test, second).await;
+    // The same link again does not move its post.
+    deliver(&test, with_text(3, "one", ahead)).await;
+
+    let owner = Uuid::parse_str(USER_ID).expect("a fixed owner");
+    let page = test.database.posts_page(owner, None, 5).await;
+    let items = page.expect("the archive answers").items;
+    let listed: Vec<_> = items
+        .iter()
+        .map(|post| {
+            let seen = post.facts.availability.observed_at;
+            (
+                post.facts.permalink.as_str(),
+                post.facts.collected_at.to_wire(),
+                seen.map(ratatoskr_identifiers::WireTimestamp::to_wire),
+            )
+        })
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            (
+                other,
+                "2026-08-27T12:02:00Z".to_owned(),
+                Some(right.to_owned())
+            ),
+            (
+                PERMALINK,
+                "2026-08-27T12:01:00Z".to_owned(),
+                Some(ahead.to_owned())
+            ),
+        ]
+    );
+    cleanup(test).await;
+}
+
 #[tokio::test]
 async fn an_older_command_that_arrives_late_is_history() {
     let test = TestDatabase::create().await.expect("a disposable database");

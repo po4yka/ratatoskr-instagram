@@ -71,7 +71,7 @@ pub struct PostFacts {
     pub permalink: String,
     /// The display author, when the source names one.
     pub author: Option<String>,
-    /// When the owner captured the post, or the time that the export gives for its entry.
+    /// When Platform accepted the capture, or the time that the export gives for its entry.
     pub collected_at: WireTimestamp,
     /// The media items the archive knows of.
     pub media: Vec<PostMedia>,
@@ -151,12 +151,15 @@ pub struct DataExport {
 }
 
 /// Adds a new capture to the posts of its owner.
+///
+/// `accepted_at` is the time at which Platform issued the command. The page key takes it and not the
+/// time of the capture, because that can be the clock of a browser.
 pub(crate) async fn insert_captured(
     transaction: &mut PgConnection,
     owner: Uuid,
     capture_id: Uuid,
     canonical_url: &str,
-    captured_at: OffsetDateTime,
+    accepted_at: OffsetDateTime,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         "insert into instagram_archive.library_posts
@@ -167,7 +170,7 @@ pub(crate) async fn insert_captured(
     .bind(owner)
     .bind(capture_id)
     .bind(canonical_url)
-    .bind(captured_at)
+    .bind(accepted_at)
     .execute(transaction)
     .await?;
     Ok(())

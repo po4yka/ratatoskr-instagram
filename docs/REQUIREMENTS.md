@@ -12,7 +12,7 @@
 ## Non-goals
 
 Connecting an account and syncing its own posts, automatic synchronization of native Saved items, private-content bypass,
-password/cookie login, hidden API interception, stealth scraping, or legacy monolith import.
+password/cookie login, hidden API interception, or stealth scraping.
 
 ## Requirements
 

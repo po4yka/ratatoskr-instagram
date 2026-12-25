@@ -306,7 +306,6 @@ Every capture and import records acquisition method, parser version, result auth
 - Treating an explicit Ratatoskr capture as authoritative Instagram Saved state.
 - Writing local tags and collections back to Instagram.
 - Claiming complete export coverage without validated evidence.
-- Importing the legacy monolith; that belongs to the fleet cutover plan.
 
 ## Media and privacy lifecycle
 
@@ -322,7 +321,7 @@ Data Export evidence is preserved when a capture is removed.
 `reprocess-export dry-run|apply` operates only on an owner-matching immutable Data Export receipt
 and an exactly registered parser. Dry-run is read-only; apply is checkpointed and replay-safe, and
 parser omissions retain prior projections and raw evidence. This is parser-version reprocessing,
-not a database migration or legacy import.
+not a database migration.
 
 ## Initial milestones
 

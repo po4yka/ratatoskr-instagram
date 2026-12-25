@@ -23,8 +23,8 @@ Instagram.
 The admitted Data Export fixture is synthetic/redacted and proves parser behavior, not current
 compatibility with a real Instagram owner export. Adding such evidence requires a separately
 authorized, scrubbed fixture review; personal exports and media never enter the repository.
-No test proves real-owner export compatibility, downstream Knowledge
-consumption, or fleet legacy cutover; those remain separate integration evidence boundaries.
+No test proves real-owner export compatibility or downstream Knowledge
+consumption; those remain separate integration evidence boundaries.
 
 ## Test-first
 

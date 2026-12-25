@@ -7,7 +7,7 @@ How an operator classifies the records of a finished Data Export run again under
 - The command names the owner, the import run and the parser. `apply` also needs an operation id, and `dry-run` refuses one.
 - The parser must be registered for the detected layout. Today that is only `instagram-saved-posts-json-v1` for `instagram-json-saved-posts`. An unknown parser is refused, and there is no fallback.
 - The run must belong to the owner and be `reconciled`.
-- Only a Data Export run of this service is accepted. The command never reads a legacy monolith, another repository or another database, and it runs no schema or data migration.
+- Only a Data Export run of this service is accepted. The command never reads another repository or another database, and it runs no schema or data migration.
 - `apply` is refused with exit code 78 unless `RATATOSKR__REPROCESSING__ENABLED=true`. A wrong command line exits with 2.
 
 The library also has a check that compares archive bytes with the digest and the length of the receipt, and refuses before any planning. Planned: the command calls it. Today the command repeats the classification of the stored records. It does not read or parse the archive again, and the digest of every item is empty.
