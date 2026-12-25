@@ -24,6 +24,7 @@ ratatoskr-event-envelope   = { git = "https://github.com/po4yka/ratatoskr-contra
 ratatoskr-identifiers      = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "94c5c0b231f3580640a02ecfa9d15b84ae1d0568" }
 ratatoskr-error-contracts  = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "94c5c0b231f3580640a02ecfa9d15b84ae1d0568" }
 ratatoskr-operation-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "94c5c0b231f3580640a02ecfa9d15b84ae1d0568" }
+ratatoskr-notification-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "94c5c0b231f3580640a02ecfa9d15b84ae1d0568" }
 ratatoskr-service-runtime  = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "94c5c0b231f3580640a02ecfa9d15b84ae1d0568" }
 
 # ---- async runtime and HTTP ----
@@ -55,7 +56,7 @@ base64 = "0.23.1"
 rand = "0.10.5"
 
 # ---- official provider HTTP ----
-reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "json", "form"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }
 
 # reqwest 0.13 uses `rustls-no-provider` and gets a complete rustls configuration from the
 # archive crate: the aws-lc-rs provider and the bundled webpki roots.
@@ -92,7 +93,7 @@ proptest = "1.12.0"
 # ---- instants ----
 # RFC 3339 capture timestamps; `serde-well-known` powers the HTTP grammar's
 # `captured_at` parsing at the service boundary.
-time = { version = "0.3.55", features = ["serde", "serde-well-known"] }
+time = { version = "0.3.55", features = ["macros", "serde", "serde-well-known"] }
 
 [workspace.lints.rust]
 unsafe_code                   = "forbid"

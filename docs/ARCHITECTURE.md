@@ -8,7 +8,7 @@
 
 The service has two distinct lanes:
 
-1. **Official account lane** — user-authorized access to capabilities available to the connected account type. The product does not offer it: the code exists and is disabled by default.
+1. **Official account lane** — the own posts of a professional account that an operator connected with its token.
 2. **Explicit capture lane** — user-initiated saves from mobile Share Extensions, browser extension, a link sent through Platform, or imports.
 
 The service also supports safe, versioned imports of official user Data Export archives.
@@ -51,7 +51,6 @@ ratatoskr-instagram/
 ├── crates/
 │   ├── instagram-domain/
 │   ├── accounts/
-│   ├── oauth/
 │   ├── captures/
 │   ├── media/
 │   ├── data-export/
@@ -79,8 +78,9 @@ Recommended schema:
 ```text
 instagram_archive.accounts
 instagram_archive.credentials
-instagram_archive.account_capabilities
-instagram_archive.media_objects
+instagram_archive.account_credential_audit
+instagram_archive.own_posts
+instagram_archive.media
 instagram_archive.media_revisions
 instagram_archive.captures
 instagram_archive.capture_texts
@@ -116,7 +116,7 @@ saved_authority:
   LegacyObservation
 ```
 
-`AuthoritativePlatformState` covers only the connected account's own media. It is not used for native Instagram Saved membership unless an official supported API explicitly provides that state in the future.
+`AuthoritativePlatformState` covers only the connected account's own posts. It is not used for native Instagram Saved membership unless an official supported API explicitly provides that state in the future.
 
 ### 5.1. Capture evidence
 
@@ -135,75 +135,35 @@ It does not prove:
 
 ## 6. Official account lane
 
-The product does not offer this lane. Capture by link and Data Export import are what it offers. This section describes the code, which is disabled by default.
+An operator connects a professional account with a token of the App Dashboard of Meta. The service then
+reads the own posts of that account and publishes them.
 
-### 6.1. Capability-driven connection
+### 6.1. Connection
 
-The service records capabilities actually granted to the connected account and application configuration.
+`connect`, `reconnect` and `disconnect` are commands of the binary, and no route or web sign-in exists. The
+token comes from the standard input. The service proves the account, its type and the media permission with
+answers of Meta before it stores the token encrypted. The rules are in
+[`official-account-connection`](specs/official-account-connection.md).
 
-Possible capability families:
-
-```text
-account identity
-own media listing
-own media metadata
-comments or interactions
-publishing
-insights
-messaging
-```
-
-No downstream component assumes a capability exists merely because an account is connected.
-
-### 6.2. OAuth architecture
-
-Platform may expose the public callback, but Instagram owns:
-
-- authorization intent;
-- state/nonce and user binding;
-- provider code exchange;
-- token encryption and refresh;
-- granted-scope and capability records;
-- revocation and reauthorization state.
+### 6.2. Life of the token
 
 ```mermaid
-sequenceDiagram
-    participant C as Client
-    participant P as Platform
-    participant I as Instagram service
-    participant API as Provider authorization
-
-    C->>P: Connect Instagram
-    P->>I: Create connection intent
-    I-->>P: Authorization URL and intent ID
-    P-->>C: Redirect
-    C->>API: Authorize requested capabilities
-    API->>P: Callback
-    P->>I: Relay code and one-time intent
-    I->>I: Validate state and account binding
-    I->>API: Exchange code
-    I->>I: Encrypt token and persist capabilities
-    I-->>P: Connection result
+stateDiagram-v2
+    [*] --> connected: connect
+    connected --> connected: refresh, reconnect
+    connected --> reauthorization_required: Meta refuses the token, one notification
+    reauthorization_required --> connected: reconnect
+    connected --> disconnected: disconnect
+    reauthorization_required --> disconnected: disconnect
+    disconnected --> connected: connect
 ```
 
-### 6.3. Account observations
+### 6.3. Own posts
 
-Account and own-media synchronization uses provider timestamps and stable external IDs when available. Partial scans do not prove deletion. Missing objects transition only under a documented authoritative full-listing or explicit provider deletion signal.
-
-### 6.4. Own-media synchronization
-
-The local scheduler is disabled by default and selects a finite number of due accounts per delayed
-tick. It evaluates the current total `own_media_read` generation before opening credentials. Each
-accepted page stores raw content-addressed JSON, staged metadata, and the opaque continuation in one
-transaction. Retryable runs resume the single active generation.
-
-The durable watermark is the newest stable provider media ID from the last completed traversal, not
-a provider cursor. Incremental completion must reach that prior ID; initial completion must reach
-the collection end. A final transaction revalidates owner, account identity, connection, and
-capability generation, applies normalized revisions and SocialSource outbox facts, swaps the account
-authority pointer, and advances the watermark. Until then observers see only the previous complete
-generation. Prefix absence proves no deletion. Stories, foreign owners, and media-byte downloads are
-outside this lane.
+A pass walks the pages of Meta from the newest post down to the last complete walk, stores each page in one
+transaction, and publishes a limited number of facts. A post that an answer does not name proves no
+deletion. Stories, media bytes and posts of other accounts are outside this lane. The rules are in
+[`own-media-sync`](specs/own-media-sync.md).
 
 ## 7. Explicit capture lane
 
@@ -412,8 +372,6 @@ Changed captions or metadata create provider observations/revisions rather than 
 ### 14.1. Commands consumed
 
 ```text
-instagram.account.connect_requested.v1
-instagram.account.sync_requested.v1
 instagram.capture.requested.v1
 instagram.data_export.import_requested.v1
 ```
@@ -421,9 +379,7 @@ instagram.data_export.import_requested.v1
 ### 14.2. Events emitted
 
 ```text
-instagram.account.connected.v1
-instagram.account.reauth_required.v1
-instagram.media.observed.v1
+platform.notification.raised.v1
 instagram.data_export.ingested.v1
 instagram.data_export.partial.v1
 social.source.captured.v1
@@ -459,8 +415,8 @@ Inbox deduplication handles at-least-once command delivery.
 
 ### Action-required
 
-- token revoked or capability removed;
-- account type unsupported for requested operation;
+- token refused, expired or without its permission;
+- account that is not professional any more;
 - content private/login-required;
 - user needs to reauthorize.
 
@@ -477,7 +433,7 @@ A saved link without a text is a valid archived outcome, not a failure.
 - No server-side provider password, cookie, session, or hidden API storage.
 - No stealth browser automation or anti-bot bypass.
 - Tokens are encrypted and scoped to the Instagram service.
-- OAuth state and callback binding are one-time and expiry-checked.
+- A token enters only through the standard input of an operator command.
 - Capture URLs and archives are hostile input.
 - Private content is never exposed across users.
 - Active HTML is not rendered during archive import.
@@ -488,21 +444,19 @@ A saved link without a text is a valid archived outcome, not a failure.
 
 ## 18. Rate limits and capability change
 
-The service tracks endpoint-specific limits, reset windows, provider response IDs, and capability versions.
-
-Background account sync yields to explicit captures and user-triggered operations. A provider capability disappearing transitions affected features to unsupported/reauth-required without corrupting existing archives.
-
-Capability assumptions are not hard-coded into shared contracts; they are represented as account/service capabilities.
+One pass an hour and one refresh try a day stay far below the limits of Meta. A rate limit ends a pass, and
+the next one tries again. A capture never waits for a pass. A lost permission stops the account without a
+change of the stored posts.
 
 ## 19. Observability
 
 Required telemetry:
 
 ```text
-instagram_api_requests_total
-instagram_capture_requests_total
-instagram_account_sync_duration_seconds
-instagram_reauth_required_total
+instagram_capture_accepted_total
+instagram_own_media_passes_total
+instagram_own_posts_waiting
+instagram_token_refreshes_total
 instagram_data_export_stage_total
 instagram_data_export_stage_duration_seconds
 instagram_data_export_failure_total
@@ -522,14 +476,13 @@ Metrics avoid raw URLs, handles, captions, or media identifiers as unbounded lab
 - provenance and authority classification;
 - capture idempotency;
 - provider record deduplication/revision;
-- account capability decisions;
 - captured text revisions;
 - Data Export schema detection.
 
 ### Integration
 
-- OAuth intent and encrypted credential lifecycle;
-- fake provider API;
+- account commands, encrypted token and refresh;
+- a local fake of the provider API;
 - SQL schema initialization and transactions;
 - BlobStore raw exports/media;
 - outbox/inbox replay;
@@ -557,9 +510,8 @@ Metrics avoid raw URLs, handles, captions, or media identifiers as unbounded lab
 Runtime roles may include:
 
 ```text
-OAuth/internal command handlers
 explicit capture consumer
-account sync scheduler (not offered, disabled by default)
+work for connected accounts (refresh and own posts)
 Data Export import worker
 ```
 
@@ -570,7 +522,7 @@ Dependencies:
 - PostgreSQL `instagram_archive` role;
 - NATS JetStream;
 - secret encryption backend;
-- official provider API access;
+- the official provider API, for a connected account;
 - BlobStore.
 
 No browser profile, Chromium dependency, Git CLI, or direct Knowledge database access is required.
@@ -608,7 +560,7 @@ reader, database scanner, compatibility path, or import command is added here.
 11. Missing export categories do not prove deletion.
 12. Analysis is delegated to Knowledge.
 13. Delivery is at-least-once and handlers are idempotent.
-14. Provider capability changes are explicit runtime state.
+14. A lost token or permission is an explicit state of the account.
 15. Media remains reference-only.
 16. Privacy deletion cannot erase another owner or an independent holding.
 17. Local deletion requests Knowledge erasure but never claims downstream completion.
@@ -621,8 +573,8 @@ Initial milestones:
 1. URL/provenance model and explicit capture command.
 2. The text of a post from the browser extension.
 3. SocialSource event and Knowledge integration.
-4. Account connection with capability recording.
-5. Own-media observation where supported.
+4. Connection of a professional account.
+5. Its own posts.
 6. Raw-first Data Export intake and first versioned parser.
 7. Completeness reports and unknown-record preservation.
 8. User-supplied media path and privacy controls.

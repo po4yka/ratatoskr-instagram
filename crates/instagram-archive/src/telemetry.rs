@@ -379,68 +379,62 @@ pub fn record_data_export_gap(gap: DataExportGap, count: u64) {
     .set(value);
 }
 
-/// Closed official-account operation label inventory.
+/// How one try to refresh a token ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OAuthOperation {
-    /// Begin authorization.
-    Begin,
-    /// Complete a callback relay.
-    Complete,
-    /// Refresh token and provider evidence.
-    Refresh,
-    /// Read current capabilities.
-    Capabilities,
-    /// Revoke and scrub locally.
-    Revoke,
-}
-
-/// Closed official-account outcome label inventory.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OAuthOutcome {
-    /// Operation completed.
+pub enum RefreshOutcome {
+    /// The new token is stored.
     Succeeded,
-    /// Feature, owner, flow, or account was unavailable.
-    Unavailable,
-    /// Caller input was invalid.
-    Invalid,
-    /// Provider or relay failed.
-    Upstream,
-    /// Internal persistence or configuration failed.
-    Internal,
+    /// The next try is in one day.
+    Failed,
+    /// The account needs a new token from its owner.
+    Refused,
 }
 
-/// Stable bounded operation label.
-#[must_use]
-pub const fn oauth_operation_label(operation: OAuthOperation) -> &'static str {
-    match operation {
-        OAuthOperation::Begin => "begin",
-        OAuthOperation::Complete => "complete",
-        OAuthOperation::Refresh => "refresh",
-        OAuthOperation::Capabilities => "capabilities",
-        OAuthOperation::Revoke => "revoke",
-    }
+/// Counts one try to refresh a token.
+pub fn record_token_refresh(outcome: RefreshOutcome) {
+    let outcome = match outcome {
+        RefreshOutcome::Succeeded => "succeeded",
+        RefreshOutcome::Failed => "failed",
+        RefreshOutcome::Refused => "refused",
+    };
+    counter!("instagram_token_refreshes_total", "outcome" => outcome).increment(1);
 }
 
-/// Stable bounded outcome label.
-#[must_use]
-pub const fn oauth_outcome_label(outcome: OAuthOutcome) -> &'static str {
-    match outcome {
-        OAuthOutcome::Succeeded => "succeeded",
-        OAuthOutcome::Unavailable => "unavailable",
-        OAuthOutcome::Invalid => "invalid",
-        OAuthOutcome::Upstream => "upstream",
-        OAuthOutcome::Internal => "internal",
-    }
+/// How the walk of one pass over the own posts ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WalkOutcome {
+    /// Every page up to the last complete walk was read.
+    Complete,
+    /// Meta did not answer, or the token could not be read. The next pass starts again.
+    Interrupted,
+    /// The account needs a new token from its owner.
+    Refused,
 }
 
-/// Records one bounded official-account lifecycle outcome.
-pub fn record_oauth_operation(operation: OAuthOperation, outcome: OAuthOutcome) {
-    counter!(
-        "instagram_oauth_operations_total",
-        "operation" => oauth_operation_label(operation),
-        "outcome" => oauth_outcome_label(outcome),
-    )
-    .increment(1);
+/// Counts one pass over the own posts of an account.
+pub fn record_own_media_pass(outcome: WalkOutcome) {
+    let outcome = match outcome {
+        WalkOutcome::Complete => "complete",
+        WalkOutcome::Interrupted => "interrupted",
+        WalkOutcome::Refused => "refused",
+    };
+    counter!("instagram_own_media_passes_total", "outcome" => outcome).increment(1);
+}
+
+/// Counts posts in the answers of Meta that this service cannot read.
+pub fn record_unreadable_own_posts(count: u32) {
+    counter!("instagram_own_posts_unreadable_total").increment(u64::from(count));
+}
+
+/// Counts the published facts of own posts.
+pub fn record_published_own_posts(count: u32) {
+    counter!("instagram_own_posts_published_total").increment(u64::from(count));
+}
+
+/// Shows how many own posts wait for their fact.
+pub fn record_waiting_own_posts(count: i64) {
+    let count = u32::try_from(count).unwrap_or(u32::MAX);
+    metrics::gauge!("instagram_own_posts_waiting").set(f64::from(count));
 }
 
 /// The one wire identity of this bounded context.

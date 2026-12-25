@@ -114,6 +114,7 @@ impl Database {
             .bind(capture_id)
             .execute(&mut *transaction)
             .await?;
+        crate::own_media::erase_of_capture(&mut transaction, capture_id).await?;
         sqlx::query(
             "update instagram_archive.captures set status = 'tombstoned' where capture_id = $1",
         )

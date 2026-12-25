@@ -7,20 +7,13 @@ const fn disposition(class: OwnedDataClass, action: DeletionAction) -> DataClass
 /// Exact first-version storage inventory, including protected `BlobStore` classes.
 pub const OWNED_DATA_CLASSES: &[OwnedDataClass] = &[
     OwnedDataClass::Accounts,
-    OwnedDataClass::AccountCapabilities,
     OwnedDataClass::AccountCredentialAudit,
-    OwnedDataClass::AccountPermissionObservations,
     OwnedDataClass::Credentials,
-    OwnedDataClass::OAuthFlows,
-    OwnedDataClass::ProviderApiUsage,
     OwnedDataClass::Profiles,
     OwnedDataClass::Media,
     OwnedDataClass::MediaRelations,
     OwnedDataClass::MediaRevisions,
-    OwnedDataClass::OwnMediaSyncState,
-    OwnedDataClass::OwnMediaSyncRuns,
-    OwnedDataClass::OwnMediaSyncItems,
-    OwnedDataClass::OwnMediaAuthority,
+    OwnedDataClass::OwnPosts,
     OwnedDataClass::Captures,
     OwnedDataClass::CaptureTexts,
     OwnedDataClass::CaptureOperations,
@@ -47,23 +40,10 @@ pub const OWNED_DATA_CLASSES: &[OwnedDataClass] = &[
 pub const CAPTURE_DELETION_CLASSIFICATIONS: &[DataClassDisposition] = &[
     disposition(OwnedDataClass::Accounts, DeletionAction::NotApplicable),
     disposition(
-        OwnedDataClass::AccountCapabilities,
-        DeletionAction::NotApplicable,
-    ),
-    disposition(
         OwnedDataClass::AccountCredentialAudit,
         DeletionAction::NotApplicable,
     ),
-    disposition(
-        OwnedDataClass::AccountPermissionObservations,
-        DeletionAction::NotApplicable,
-    ),
     disposition(OwnedDataClass::Credentials, DeletionAction::NotApplicable),
-    disposition(OwnedDataClass::OAuthFlows, DeletionAction::NotApplicable),
-    disposition(
-        OwnedDataClass::ProviderApiUsage,
-        DeletionAction::NotApplicable,
-    ),
     disposition(OwnedDataClass::Profiles, DeletionAction::NotApplicable),
     disposition(OwnedDataClass::Media, DeletionAction::NotApplicable),
     disposition(
@@ -74,22 +54,7 @@ pub const CAPTURE_DELETION_CLASSIFICATIONS: &[DataClassDisposition] = &[
         OwnedDataClass::MediaRevisions,
         DeletionAction::NotApplicable,
     ),
-    disposition(
-        OwnedDataClass::OwnMediaSyncState,
-        DeletionAction::NotApplicable,
-    ),
-    disposition(
-        OwnedDataClass::OwnMediaSyncRuns,
-        DeletionAction::NotApplicable,
-    ),
-    disposition(
-        OwnedDataClass::OwnMediaSyncItems,
-        DeletionAction::NotApplicable,
-    ),
-    disposition(
-        OwnedDataClass::OwnMediaAuthority,
-        DeletionAction::NotApplicable,
-    ),
+    disposition(OwnedDataClass::OwnPosts, DeletionAction::Delete),
     disposition(OwnedDataClass::Captures, DeletionAction::Delete),
     disposition(OwnedDataClass::CaptureTexts, DeletionAction::Delete),
     disposition(OwnedDataClass::CaptureOperations, DeletionAction::Delete),
@@ -139,26 +104,22 @@ pub const CAPTURE_DELETION_CLASSIFICATIONS: &[DataClassDisposition] = &[
 /// Official-account-connection classification for every owned row and blob class.
 pub const CONNECTION_DELETION_CLASSIFICATIONS: &[DataClassDisposition] = &[
     disposition(OwnedDataClass::Accounts, DeletionAction::Delete),
-    disposition(OwnedDataClass::AccountCapabilities, DeletionAction::Delete),
     disposition(
         OwnedDataClass::AccountCredentialAudit,
         DeletionAction::Delete,
     ),
-    disposition(
-        OwnedDataClass::AccountPermissionObservations,
-        DeletionAction::Delete,
-    ),
     disposition(OwnedDataClass::Credentials, DeletionAction::Delete),
-    disposition(OwnedDataClass::OAuthFlows, DeletionAction::Delete),
-    disposition(OwnedDataClass::ProviderApiUsage, DeletionAction::Delete),
     disposition(OwnedDataClass::Profiles, DeletionAction::Delete),
-    disposition(OwnedDataClass::Media, DeletionAction::Detach),
-    disposition(OwnedDataClass::MediaRelations, DeletionAction::Detach),
-    disposition(OwnedDataClass::MediaRevisions, DeletionAction::Detach),
-    disposition(OwnedDataClass::OwnMediaSyncState, DeletionAction::Delete),
-    disposition(OwnedDataClass::OwnMediaSyncRuns, DeletionAction::Delete),
-    disposition(OwnedDataClass::OwnMediaSyncItems, DeletionAction::Delete),
-    disposition(OwnedDataClass::OwnMediaAuthority, DeletionAction::Delete),
+    disposition(OwnedDataClass::Media, DeletionAction::NotApplicable),
+    disposition(
+        OwnedDataClass::MediaRelations,
+        DeletionAction::NotApplicable,
+    ),
+    disposition(
+        OwnedDataClass::MediaRevisions,
+        DeletionAction::NotApplicable,
+    ),
+    disposition(OwnedDataClass::OwnPosts, DeletionAction::Delete),
     disposition(OwnedDataClass::Captures, DeletionAction::NotApplicable),
     disposition(OwnedDataClass::CaptureTexts, DeletionAction::NotApplicable),
     disposition(
@@ -170,7 +131,7 @@ pub const CONNECTION_DELETION_CLASSIFICATIONS: &[DataClassDisposition] = &[
         DeletionAction::NotApplicable,
     ),
     disposition(OwnedDataClass::CaptureNotes, DeletionAction::NotApplicable),
-    disposition(OwnedDataClass::LibraryPosts, DeletionAction::NotApplicable),
+    disposition(OwnedDataClass::LibraryPosts, DeletionAction::Detach),
     disposition(
         OwnedDataClass::ExportSnapshots,
         DeletionAction::NotApplicable,
@@ -185,7 +146,7 @@ pub const CONNECTION_DELETION_CLASSIFICATIONS: &[DataClassDisposition] = &[
         OwnedDataClass::ExportCompletenessReports,
         DeletionAction::NotApplicable,
     ),
-    disposition(OwnedDataClass::RawRecords, DeletionAction::Detach),
+    disposition(OwnedDataClass::RawRecords, DeletionAction::NotApplicable),
     disposition(OwnedDataClass::Outbox, DeletionAction::Delete),
     disposition(OwnedDataClass::Inbox, DeletionAction::RetainAudit),
     disposition(

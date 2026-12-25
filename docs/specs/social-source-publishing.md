@@ -10,9 +10,12 @@ Which source facts the service publishes, what they contain, and how the outbox 
 | `social.source.updated.v1` | The content of a published source changed, or an operation waits for the analysis of a captured text |
 | `social.source.removed.v1` | A user removed the last local holding |
 | `platform.operation.reported.v1` | An operation report. See [capture-intake.md](capture-intake.md) |
+| `platform.notification.raised.v1` | An account needs a new token. See [official-account-connection.md](official-account-connection.md) |
 
 - The fact commits in the transaction that writes the state change. If that transaction rolls back, no fact exists.
-- A capture gets exactly one captured fact, in the transaction that creates it, also when it has no text. A replay, a repeated own-media run and a repeated reconciliation add none.
+- A capture gets exactly one captured fact, in the transaction that creates it, also when it has no text. A capture of an own post that has a fact already gets an updated one instead.
+- An own post waits for its fact, because a pass publishes only a few. See [own-media-sync.md](own-media-sync.md).
+- A replay, a repeated pass over the own posts and a repeated reconciliation add none.
 - Another capture of the same post publishes an update when a text of the post is known, also when that text did not change, because the update carries the operation that waits for Knowledge. Without a known text it publishes nothing.
 - An update carries the whole current snapshot. A consumer needs no earlier event.
 - Absence from a Data Export publishes nothing. It removes nothing and changes no upstream availability.
@@ -21,33 +24,32 @@ Which source facts the service publishes, what they contain, and how the outbox 
 
 - `event_id` is a UUIDv7 that is made when the fact is recorded. It never comes from `captured_at` or from the command, and a new capture never uses an old id again. Knowledge orders a removal against a capture by the time inside it.
 - `social_source_id` is a lowercase UUID that stays the same for every fact about one source of one owner.
-- For a capture it comes from the owner and the canonical permalink. For own media and Data Export it comes from the owner and the provider media identity, whatever the permalink, the caption, the username, the checkpoint or the generation.
+- For a capture and an own post it comes from the owner and the shortcode of the permalink, so both are one source, and `/p/X/` and `/reel/X/` are one too. For Data Export it comes from the owner and the provider media identity, whatever the permalink.
 - Two owners of the same post have different ids. Their `external_post_id` is the same.
 
 ## Snapshot
 
-- It carries the permalink, the provider identity as `external_post_id` (the shortcode for a capture), the owner, the text, a content digest, the raw evidence as a `BlobRef` in `raw_blob` (never for a capture), the acquisition method, the saved authority and the upstream availability.
+- It carries the permalink, the provider identity as `external_post_id` (the shortcode for a capture and an own post), the owner, the text, a content digest, the raw evidence as a `BlobRef` in `raw_blob` (only for Data Export), the acquisition method, the saved authority and the upstream availability.
 - The acquisition method comes from the stored record. A value outside the contract vocabulary fails construction, and nothing is published.
 
 | Lane | Acquisition | Authority |
 |---|---|---|
 | Capture | `browser_extension` when the text is known. Without one `share_extension`, `browser_extension` or `sent_link`, as the user first sent the post | `explicit_user_capture` |
-| Own media | `official_api` | `authoritative_platform_state` |
+| Own post, also a captured one, unless only the capture has a text | `official_api` | `authoritative_platform_state` |
 | Data Export | `data_export` | `export_observation` |
 
 - A fact of a capture carries an `operation_id` exactly when the command that caused it waits for the analysis of a text. That member asks Knowledge to end the operation. Without a text there is nothing to analyse, so the service ends the operation itself. A fact of the other lanes carries none.
 - No field claims membership of the native Saved list or a complete account history.
-- The author is never set today. The publication time is set only when the provider gave one, which is own media. It is never inferred from the capture time.
+- The author is never set today. The publication time is set only when the provider gave one, which is an own post. It is never inferred from the capture time.
 - Media bytes are not archived, so the media list is empty. The snapshot is `partial` with a warning that names the gap, `social.source.media_not_archived`, or `social.source.export_observation_partial` for Data Export. A provider URL never becomes a `BlobRef`, and no bytes are embedded.
-- A capture without a text also has the warning `social.source.text_not_captured`.
-- The upstream availability of a capture is always `available`. It means that the user had the post in front of them or its link in hand at `captured_at`. Nobody asks Instagram, so it is not a statement about the post after that time. The contract has no value for "not known".
-- An own-media snapshot also carries the sync checkpoint of its run.
-- `captured_at` of a capture fact is the newer of the time of the capture and the time of its current text.
+- A capture without a text also has the warning `social.source.text_not_captured`, unless Meta stated the post.
+- The upstream availability is always `available`. It means that Meta stated the post, or that the user had it in front of them or its link in hand, at `captured_at`. Nobody asks Instagram about a captured post of another account, so it is not a statement about the post after that time. The contract has no value for "not known".
+- `captured_at` is the newest of the time of the capture, the time of its current text and the time when Meta last stated the post.
 - The capture note and other private capture data never appear in a payload, a header or a log line.
 
 ## Content digest
 
-The digest of a capture snapshot is the SHA-256 of the canonical JSON of this object:
+The digest of the snapshot of a capture or an own post is the SHA-256 of the canonical JSON of this object:
 
 ```text
 {"domain":"instagram.snapshot-content","permalink":<canonical permalink>,
@@ -56,7 +58,7 @@ The digest of a capture snapshot is the SHA-256 of the canonical JSON of this ob
 ```
 
 - One function computes it from the snapshot. The digest depends on the post and the text, not on the time or the operation. A capture without a text has the `caption` `null`. Another text gives another digest, and the same text gives the same one.
-- An own-media digest covers the provider media id, the permalink, the caption, the publication time and the media. A Data Export digest covers the normalized record.
+- A Data Export digest covers the normalized record.
 
 ## Removals
 
@@ -71,11 +73,11 @@ The digest of a capture snapshot is the SHA-256 of the canonical JSON of this ob
 ## Delivery
 
 - The relay publishes through JetStream to `evt.<event_type>`, with the event id as `Nats-Msg-Id`. A row counts as published only after the JetStream acknowledgement.
-- Only the four event types above can be published. The schema refuses to store another subject. The service takes the subject and the message id of a row from its envelope.
+- Only the five event types above can be published. The schema refuses to store another subject. The service takes the subject and the message id of a row from its envelope.
 - Delivery is at least once. A crash between delivery and marking sends the same bytes again, so consumers deduplicate by `event_id`.
 - A transient failure leaves the row unpublished with an attempt count and a backoff of 2 to 300 seconds. The relay never gives up on the row. A row in backoff is not selected, so it cannot hold back the rows after it.
 - An envelope larger than the server's `max_payload` minus 1 KiB is undeliverable. The row gets `undeliverable_at` and a `last_error`, and is never selected again. The gauge `instagram_outbox_undeliverable` counts such rows. The relay continues with the next rows.
-- A published captured or updated fact stays in the outbox. A published operation report is deleted after 7 days. [service-runtime.md](service-runtime.md) gives the reason.
+- A published captured or updated fact stays in the outbox. A published operation report and a published notification are deleted after 7 days. [service-runtime.md](service-runtime.md) gives the reason.
 - Without a bus there is no publisher and the rows stay unpublished. The configuration requires a bus.
 
 ## Completions from Knowledge

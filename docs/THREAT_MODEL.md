@@ -2,13 +2,15 @@
 
 ## Assets
 
-OAuth credentials, professional account data, captures/notes, private/unavailable references, Data Exports, media artifacts, and user privacy expectations.
+The token of the connected account, professional account data, captures/notes, private/unavailable references, Data Exports, media artifacts, and user privacy expectations.
 
 ## Threats and controls
 
-- **Credential theft/account mix-up:** unpredictable state, exact owner/redirect binding, one-time
-  Platform relay claim, optional provider-correct PKCE, and AES-256-GCM envelopes authenticated to
-  key version, account/flow identity, and token kind. Secrets are redacted from config and errors.
+- **Credential theft/account mix-up:** the token comes from the standard input and never from an argument
+  or the environment. Meta says whose token it is before it is stored. An AES-256-GCM envelope is bound to
+  the key version and the account. The token goes only to the origin of Meta, over TLS and without
+  redirects. It is a query parameter there, so no error or log holds a request URL. The keys and the
+  database URL are in the environment file of the service, which only root and the service read.
 - **Privacy bypass/hidden scraping:** prohibit passwords/cookies/hidden endpoints; use official APIs for the own account, and what the user sends, only.
 - **Malicious URL/redirect:** strict Instagram URL classification. The service never fetches a captured URL.
 - **Captured text shown to another user, or logged:** the text belongs to the capture of one owner, a
@@ -33,21 +35,16 @@ OAuth credentials, professional account data, captures/notes, private/unavailabl
   destructive reinterpretation. Real-export compatibility remains unproved by synthetic fixtures.
 - **False authority:** typed acquisition/saved-authority fields and UI wording.
 - **Malicious captions/metadata:** untrusted data, output escaping, no instruction execution.
-- **Capability drift:** discovery records account type plus actual permission statuses and replaces a
-  total matrix. Authentication failure scrubs credentials and requires reauthorization; transient
-  failure preserves the last valid projection rather than inventing a downgrade.
-- **Unbounded/racy provider use:** every attempt is committed as `started` before I/O, retries consume
-  a new finite-budget ordinal, and only transient discovery calls retry. Raw headers and bodies are
-  never stored in the usage ledger or metric labels.
-- **Partial or stale own-media authority:** one active staged generation per account, durable cursors,
-  completion-only watermarks, and final owner/provider/capability revalidation keep partial or
-  downgraded runs from becoming visible. Bounded-prefix absence never infers deletion.
-- **Fabricated media backup:** exact raw JSON may carry a content-addressed BlobRef, but expiring CDN
-  URLs do not. Events declare partial completeness and empty media attachments until a separate
-  reviewed byte-download policy exists. Stories and foreign-owner responses are refused.
-- **Incomplete disconnect:** local revoke always deletes credential and live flow material and writes
-  a revoked capability generation even when remote revoke is unsupported or fails; startup scrubs
-  accounts stranded in `revoking`.
+- **Lost permission or token:** the account stops, its owner gets one notification, and a fault of Meta or
+  the network never counts as a loss.
+- **Unbounded provider use or analysis cost:** one pass an hour, at most 400 pages, one refresh try a day,
+  and at most 20 facts for each pass by default. The limit of facts is what bounds the cost of Knowledge.
+- **Partial own posts:** a page commits alone, and only a complete walk moves the mark that ends later
+  walks. A post that an answer does not name is never removed.
+- **Fabricated media backup:** facts declare partial completeness and empty media attachments until a
+  separate reviewed byte-download policy exists. The service does not ask Meta for media URLs.
+- **Incomplete disconnect:** `disconnect` deletes the token in the transaction that changes the state. Meta
+  documents no call that ends a token, so its owner removes the access in the settings of Instagram.
 
 Re-review for messaging, comments/publishing, private media retrieval, broader automated downloads,
 legacy monolith import, or new account types.

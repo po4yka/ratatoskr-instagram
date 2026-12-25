@@ -1,4 +1,4 @@
-//! What one owner collected: the captured and imported posts, and the data exports.
+//! What one owner collected: the captured, own and imported posts, and the data exports.
 //!
 //! Every query names the owner, reads at most one page plus one row, and starts from an index
 //! on the page key. A page key never changes after its row is written, so a walk from page to
@@ -53,12 +53,13 @@ pub struct Acquisition {
     pub data_export_id: Option<Uuid>,
 }
 
-/// When a device of the owner last showed that the post exists.
+/// When Meta or a device of the owner last showed that the post exists.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Availability {
-    /// `available` when the owner captured the text of the open post, else `unknown`.
+    /// `available` when Meta stated the own post or the owner captured the text of the open post, else
+    /// `unknown`.
     pub state: String,
-    /// The time of that capture.
+    /// The newest time of the two.
     pub observed_at: Option<WireTimestamp>,
 }
 
@@ -71,7 +72,7 @@ pub struct PostFacts {
     pub permalink: String,
     /// The display author, when the source names one.
     pub author: Option<String>,
-    /// When the owner captured the post, or the time that the export gives for its entry.
+    /// When the owner captured or published the post, or the time that the export gives for its entry.
     pub collected_at: WireTimestamp,
     /// The media items the archive knows of.
     pub media: Vec<PostMedia>,
@@ -150,7 +151,8 @@ pub struct DataExport {
     pub completeness: Option<ExportCompleteness>,
 }
 
-/// Adds a new capture to the posts of its owner.
+/// Adds a new capture to the posts of its owner. An own post that is listed already keeps its row and
+/// its place in the list.
 pub(crate) async fn insert_captured(
     transaction: &mut PgConnection,
     owner: Uuid,
@@ -161,13 +163,40 @@ pub(crate) async fn insert_captured(
     sqlx::query(
         "insert into instagram_archive.library_posts
          (source_id, user_ref, capture_id, canonical_url, collected_at)
-         values ($1, $2, $3, $4, $5)",
+         values ($1, $2, $3, $4, $5)
+         on conflict (source_id) do update set capture_id = excluded.capture_id",
     )
     .bind(source_identity(owner, canonical_url))
     .bind(owner)
     .bind(capture_id)
     .bind(canonical_url)
     .bind(captured_at)
+    .execute(transaction)
+    .await?;
+    Ok(())
+}
+
+/// Adds an own post to the posts of its owner. A captured post that is listed already keeps its row
+/// and its place in the list.
+pub(crate) async fn insert_own_post(
+    transaction: &mut PgConnection,
+    owner: Uuid,
+    own_post_id: Uuid,
+    permalink: &str,
+    published_at: OffsetDateTime,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "insert into instagram_archive.library_posts
+         (source_id, user_ref, own_post_id, canonical_url, collected_at)
+         values ($1, $2, $3, $4, $5)
+         on conflict (source_id) do update set own_post_id = excluded.own_post_id
+         where library_posts.own_post_id is distinct from excluded.own_post_id",
+    )
+    .bind(source_identity(owner, permalink))
+    .bind(owner)
+    .bind(own_post_id)
+    .bind(permalink)
+    .bind(published_at)
     .execute(transaction)
     .await?;
     Ok(())
@@ -208,7 +237,8 @@ struct PostRow {
     import_run_id: Option<Uuid>,
     method: String,
     saved_authority: String,
-    text_captured_at: Option<OffsetDateTime>,
+    media_type: Option<String>,
+    seen_at: Option<OffsetDateTime>,
     text: Option<String>,
 }
 
@@ -222,7 +252,8 @@ impl FromRow<'_, PgRow> for PostRow {
             import_run_id: row.try_get("import_run_id")?,
             method: row.try_get("method")?,
             saved_authority: row.try_get("saved_authority")?,
-            text_captured_at: row.try_get("text_captured_at")?,
+            media_type: row.try_get("media_type")?,
+            seen_at: row.try_get("seen_at")?,
             text: row.try_get("text")?,
         })
     }
@@ -270,19 +301,28 @@ impl FromRow<'_, PgRow> for ExportRow {
     }
 }
 
-// The text and the availability come from the capture of this owner only, never from a media row.
+// The text and the availability come from the own post and the capture of this owner only, never from
+// a media row. The caption of Meta wins over the text of a page, as in the published snapshot.
 macro_rules! post_query {
     ($text:literal, $rest:literal) => {
         concat!(
-            "select p.source_id, p.canonical_url, p.author, p.collected_at, p.import_run_id,
-                    case when t.captured_at is not null then 'browser_extension'
+            "select p.source_id, coalesce(o.permalink, p.canonical_url) as canonical_url, p.author,
+                    p.collected_at, p.import_run_id,
+                    case when o.caption is null and t.captured_at is not null
+                              then 'browser_extension'
+                         when o.own_post_id is not null then 'official_api'
                          else coalesce(c.acquisition_method, 'data_export') end as method,
-                    coalesce(c.saved_authority, 'export_observation') as saved_authority,
-                    t.captured_at as text_captured_at, ",
+                    case when o.own_post_id is not null
+                              and (o.caption is not null or t.captured_at is null)
+                              then 'authoritative_platform_state'
+                         else coalesce(c.saved_authority, 'export_observation')
+                         end as saved_authority,
+                    o.media_type, greatest(o.observed_at, t.captured_at) as seen_at, ",
             $text,
             " as text
              from instagram_archive.library_posts p
              left join instagram_archive.captures c on c.capture_id = p.capture_id
+             left join instagram_archive.own_posts o on o.own_post_id = p.own_post_id
              left join lateral (
                  select body, captured_at from instagram_archive.capture_texts
                  where capture_id = p.capture_id
@@ -311,7 +351,7 @@ macro_rules! export_query {
 /// One page of posts: owner, instant and identifier of the last key, row limit.
 /// The coalesced bounds keep the row comparison an index condition on the first page too.
 pub const POSTS_PAGE_QUERY: &str = post_query!(
-    "left(t.body, 280)",
+    "left(coalesce(o.caption, t.body), 280)",
     "where p.user_ref = $1
        and (p.collected_at, p.source_id)
            < (coalesce($2, 'infinity'::timestamptz),
@@ -329,7 +369,7 @@ pub const EXPORTS_PAGE_QUERY: &str = export_query!(
 );
 
 impl Database {
-    /// Reads one page of the captured and imported posts of `owner`, newest first.
+    /// Reads one page of the captured, own and imported posts of `owner`, newest first.
     ///
     /// # Errors
     ///
@@ -368,7 +408,7 @@ impl Database {
         source_id: Uuid,
     ) -> Result<Option<Post>, PersistenceError> {
         let row: Option<PostRow> = sqlx::query_as(post_query!(
-            "t.body",
+            "coalesce(o.caption, t.body)",
             "where p.source_id = $1 and p.user_ref = $2"
         ))
         .bind(source_id)
@@ -462,20 +502,27 @@ impl PostRow {
             permalink: self.canonical_url,
             author: self.author,
             collected_at: wire(self.collected_at)?,
-            media: Vec::new(),
+            media: self
+                .media_type
+                .map(|media_type| PostMedia {
+                    media_type,
+                    archived: false,
+                })
+                .into_iter()
+                .collect(),
             acquisition: Acquisition {
                 method: self.method,
                 saved_authority: self.saved_authority,
                 data_export_id: self.import_run_id,
             },
             availability: Availability {
-                state: if self.text_captured_at.is_some() {
+                state: if self.seen_at.is_some() {
                     "available"
                 } else {
                     "unknown"
                 }
                 .to_owned(),
-                observed_at: self.text_captured_at.map(wire).transpose()?,
+                observed_at: self.seen_at.map(wire).transpose()?,
             },
         })
     }

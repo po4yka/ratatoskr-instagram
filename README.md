@@ -1,6 +1,6 @@
 # Ratatoskr Instagram
 
-`ratatoskr-instagram` is the Instagram account and capture bounded context for Ratatoskr. The product offers two things: capture of a post or reel, by its link or with the text that the browser extension reads from the page, and import of an Instagram Data Export. The code also holds a connection to an official account and a sync of its own media. The product does not offer them, and both are disabled by default. No route of Platform leads to the upload of a Data Export yet, so a user cannot import one today.
+`ratatoskr-instagram` is the Instagram account and capture bounded context for Ratatoskr. The product offers three things: capture of a post or reel, by its link or with the text that the browser extension reads from the page; the own posts of a connected professional account, read from the official API; and import of an Instagram Data Export. No route of Platform leads to the upload of a Data Export yet, so a user cannot import one today.
 
 > **Status:** implementation plan items 1–9 are complete. Privacy deletion is a tested library capability that the service does not start yet. Parser reprocessing mutation through the operator CLI is disabled by default and requires a finite reviewed budget. Data Export accepts owner-authenticated ZIP uploads, preserves the exact archive through a BlobRef, advances a durable bounded import worker, and returns an owner-scoped completeness report. Its first parser and reprocessing reports are proved against synthetic/redacted fixtures only; compatibility with a real owner export is not yet verified.
 
@@ -21,11 +21,11 @@ Instagram does not provide Ratatoskr with an authoritative API for a personal us
 
 ### Official account lane
 
-The product does not offer this lane: no client starts it, and it is disabled by default. For supported professional accounts, the code covers:
+An operator connects a professional account with one command. The service then covers:
 
 - Instagram account identity;
-- own-media metadata, captions and publication metadata;
-- token lifecycle, scopes, reauthorization, and audit.
+- the own posts with their captions and times, published in small portions;
+- the life of the token: encryption, refresh, one notification when a new one is needed, and a history.
 
 ### Explicit capture lane
 
@@ -52,7 +52,7 @@ A captured item represents **"the user saved this to Ratatoskr"**, not proof tha
 - media and attachment blob references;
 - normalized social-source events;
 - provider-specific raw evidence and parser versioning;
-- official account connection, credentials and own-media sync, which exist in code and are not offered.
+- the connection of a professional account, its token and its own posts.
 
 It does not run hidden browser login automation, scrape a user's private Saved feed, store passwords or session cookies, or perform LLM analysis.
 
@@ -83,20 +83,13 @@ The service owns an `instagram_archive.*` PostgreSQL schema. The first-version d
 ```text
 accounts
 credentials
-oauth_flows
 raw_records
-account_permission_observations
-account_capabilities
 account_credential_audit
-provider_api_usage
 profiles
 media
 media_relations
 media_revisions
-own_media_sync_runs
-own_media_sync_state
-own_media_sync_items
-own_media_authority
+own_posts
 captures
 capture_texts
 capture_operations
@@ -117,7 +110,7 @@ export_reprocessing_runs
 export_reprocessing_items
 ```
 
-Export archives are stored in the content-addressed BlobStore. Raw answers of the official API are rows of `raw_records`.
+Export archives are stored in the content-addressed BlobStore. The answer of the official API about an own post is a column of `own_posts`.
 
 ## Browser command consumer
 
@@ -183,10 +176,10 @@ The normalized representation may contain:
 - stable local source ID;
 - provider external ID when available;
 - canonical URL;
-- the text: the one that the owner captured with the browser extension, or the caption of own media from the official API;
-- publication timestamp, for own media;
+- the text: the one that the owner captured with the browser extension, or the caption of an own post from the official API;
+- publication timestamp, for an own post;
 - capture timestamp, source client, user note, and provenance;
-- raw provider payload reference, for own media and a Data Export.
+- raw provider payload reference, for a Data Export.
 
 Unknown fields are preserved in raw records so future parser versions can recover information without re-acquiring the source.
 
@@ -245,53 +238,30 @@ prove complete account history/native Saved membership, or archive referenced me
 
 ## Official account connection
 
-The product does not offer the connection or the own-media sync. This section describes the code.
+The service reads the own posts of a professional account (business or creator) through the Instagram
+API with Instagram Login. Meta gives no access to a personal account. An operator connects the account
+with a token of the App Dashboard, which needs only `instagram_business_basic`:
 
-Provider credentials are owned only by this service. Requirements:
+```bash
+ratatoskr-instagram-archive connect USER-UUID < token     # reads the token from the standard input
+ratatoskr-instagram-archive reconnect USER-UUID < token   # replaces the token
+ratatoskr-instagram-archive disconnect USER-UUID          # deletes the token, the posts stay
+```
 
-- OAuth state and callback binding;
-- minimum necessary scopes;
-- explicit account-type and capability detection;
-- encrypted token storage and key rotation;
-- expiry, refresh, and reauthorization status;
-- separate consent for publishing or other mutations;
-- no tokens in events, logs, traces, or client responses.
+- The token is stored encrypted, and it is in no event, log, trace or answer.
+- The service refreshes it every 30 days. When only a new token helps, the user gets one notification and the reading stops.
+- A pass runs each hour and publishes at most 20 facts, the newest posts first.
+- A captured post and the same own post are one source, with the caption of Meta as its text.
+- A connected account does not change what a capture of another account proves.
+- Publishing, comments, messages, insights and the native Saved list are not built.
 
-A connected professional account does not expand the authority of captures from unrelated public or private accounts.
-
-The implemented provider profile uses Graph `v26.0` and requests exactly the read-only
-`instagram_business_basic` permission. It discovers account type and permission status after connect
-and refresh; it never infers capabilities from the requested scope. Publishing, comment management,
-messaging, insights, and native Saved access remain unsupported or outside reviewed scope. Item 7
-uses the observed `own_media_read` capability only for the connected account's media edge.
-
-Own-media scheduling remains off unless `RATATOSKR__OWN_MEDIA__ENABLED=true`. A run advances its
-stable media-id watermark and visible authority together only after reaching the prior watermark
-(or the end of an initial listing). Accepted pages and provider cursors are durable, retryable runs
-resume them, and bounded-prefix absence never deletes old authority. Personal/unknown accounts and
-permission downgrades record explicit no-op outcomes before credentials are opened. Stories are not
-requested, foreign owners are refused, and media bytes are not downloaded by this item.
-
-Tokens are AES-256-GCM envelopes with a versioned keyring, fresh nonce, and authenticated binding to
-the account/flow and token kind. Plaintext is never stored, logged, returned, or published. Revocation
-always removes local credentials and live owner flows and replaces capabilities with revoked state,
-even though this provider profile exposes no documented remote revoke operation.
-
-Every provider attempt is durably reserved before network I/O. Discovery retries are transient-only
-and consume another ordinal from the same finite operation budget. Usage records contain a closed
-request class/outcome and bounded numeric percentages only—never request URLs, payloads, headers, or
-tokens.
-
-The product listener exposes loopback commands under `/v1/accounts/instagram`: OAuth `begin` and
-`complete`, account `refresh`, `capabilities`, and `revoke`. Completion accepts a one-time Platform
-`relay_id`, never an authorization code. OAuth remains disabled by default. Enabling it also requires
-a separate Platform rollout that registers the Instagram callback/provider, grants the audience-bound
-relay claim, and routes the Meta callback; this repository does not supply that cross-service change.
+[`official-account-connection.md`](docs/specs/official-account-connection.md) and
+[`own-media-sync.md`](docs/specs/own-media-sync.md) hold the rules.
 
 ## Read routes
 
 The product listener serves `/v1/instagram` for Platform's Edge, which names the user. A user reads their
-captured and imported posts and their data exports there. The Edge route itself belongs to Platform. [`docs/specs/read-routes.md`](docs/specs/read-routes.md) describes the routes,
+captured, own and imported posts and their data exports there. The Edge route itself belongs to Platform. [`docs/specs/read-routes.md`](docs/specs/read-routes.md) describes the routes,
 and `docs/examples/read-routes/` holds one answer of each.
 
 ## Linked content and analysis
@@ -310,6 +280,7 @@ The service exchanges these contracts today:
 consumes   social.capture.requested.v1
 consumes   knowledge.deletion.acknowledged.v1
 publishes  platform.operation.reported.v1
+publishes  platform.notification.raised.v1
 publishes  social.source.captured.v1
 publishes  social.source.updated.v1
 publishes  social.source.removed.v1
@@ -322,7 +293,7 @@ All handlers are idempotent under at-least-once delivery. Replaying a capture or
 ## Security invariants
 
 1. No Instagram password or browser session cookie is stored or requested.
-2. The service uses official OAuth and official APIs only, and asks the provider nothing for a capture.
+2. The service uses official APIs only, and asks the provider nothing for a capture.
 3. A capture is always an explicit user action or a user-provided export observation.
 4. Private-content access controls are never bypassed.
 5. User-uploaded artifacts are labeled separately from provider-authoritative content.
@@ -349,11 +320,14 @@ instagram_data_export_warnings_total
 instagram_deletion_operations_total
 instagram_export_reprocessing_duration_seconds
 instagram_export_reprocessing_total
-instagram_oauth_operations_total
 instagram_oldest_unacknowledged_tombstone_age_seconds
 instagram_outbox_undeliverable
 instagram_outbox_unpublished_depth
-instagram_provider_api_attempts_total
+instagram_own_media_passes_total
+instagram_own_posts_published_total
+instagram_own_posts_unreadable_total
+instagram_own_posts_waiting
+instagram_token_refreshes_total
 instagram_tombstone_refused_total
 instagram_tombstone_resent_total
 instagram_unacknowledged_tombstones
@@ -396,20 +370,20 @@ not a database migration or legacy import.
 4. Publish normalized social-source events. **Complete.**
 5. Integrate Android/iOS Share Extensions and the browser extension.
 6. Add safe versioned Data Export import. **Complete for the admitted synthetic fixture grammar.**
-7. Add supported professional-account OAuth and own-media synchronization. **Code complete, not offered.**
+7. Connect a professional account and read its own posts. **Complete against a local fake of Meta; a real account is not verified.**
 8. Integrate linked documents with Extractor and analysis with Knowledge.
 9. Add privacy deletion and restartable parser reprocessing. **Library complete; only parser reprocessing has an operator command.**
 
 ## Workspace integration
 
-`ratatoskr-workspace` pins this service (`workspace.toml` entry `instagram` in the `social` profile, with the commit in `workspace.lock`) and its harness checks it against the rest of the fleet: the operator listener `9082` and the product API in the port allocation table of `docs/DEPLOYMENT_TARGET.md`, the Instagram stanza and the Edge-provisioned durables `ratatoskr_instagram_browser_capture` and `ratatoskr_instagram_deletion_acks` in the bus ACL and durable checks. No composed Compose profile starts this service, and the cross-service evidence, the native smoke of changeset XR-021, has not run the social-capture flow for Instagram, so no end-to-end claim is made. The connector stays independently testable with synthetic captures, synthetic exports, and mock OAuth/API servers.
+`ratatoskr-workspace` pins this service (`workspace.toml` entry `instagram` in the `social` profile, with the commit in `workspace.lock`) and its harness checks it against the rest of the fleet: the operator listener `9082` and the product API in the port allocation table of `docs/DEPLOYMENT_TARGET.md`, the Instagram stanza and the Edge-provisioned durables `ratatoskr_instagram_browser_capture` and `ratatoskr_instagram_deletion_acks` in the bus ACL and durable checks. No composed Compose profile starts this service, and the cross-service evidence, the native smoke of changeset XR-021, has not run the social-capture flow for Instagram, so no end-to-end claim is made. The connector stays independently testable with synthetic captures, synthetic exports, and a local fake of the API of Meta.
 
 ### Deployment
 
-The host runs one PostgreSQL database, `ratatoskr`, and every service connects to it as its own role. Provision this service in this order: Platform's `01-database-and-roles.sql`, the first Edge start, Platform's `02-grants.sql`, then `deploy/postgres/role.sql` of this repository as a PostgreSQL administrator (it creates `ratatoskr_instagram` without a password, with `connect` and `create` on `ratatoskr`; set the password with `\password ratatoskr_instagram`), then the nkey seed at `/etc/ratatoskr/instagram.nkey`, `/etc/ratatoskr/instagram.conf` from `deploy/systemd/instagram.conf.example`, and the public key of the Instagram stanza in the NATS `authorization.users` list. The service creates its `instagram_archive` schema from `schema.sql` at start. `compose.yaml` keeps its own development database, which is a development convenience.
+The host runs one PostgreSQL database, `ratatoskr`, and every service connects to it as its own role. Provision this service in this order: Platform's `01-database-and-roles.sql`, the first Edge start, Platform's `02-grants.sql`, then `deploy/postgres/role.sql` of this repository as a PostgreSQL administrator (it creates `ratatoskr_instagram` without a password, with `connect` and `create` on `ratatoskr`; set the password with `\password ratatoskr_instagram`), then the nkey seed at `/etc/ratatoskr/instagram.nkey`, `/etc/ratatoskr/instagram.conf` from `deploy/systemd/instagram.conf.example`, and the public key of the Instagram stanza in the NATS `authorization.users` list. The service creates its `instagram_archive` schema from `schema.sql` at start. To connect an account, set the two `RATATOSKR__CREDENTIALS__` keys, start the service again and run `connect` with the same environment, for example: `systemd-run --pipe --wait --quiet --uid=ratatoskr-instagram -p EnvironmentFile=/etc/ratatoskr/instagram.conf /usr/local/bin/ratatoskr-instagram-archive connect USER-UUID`, with the token on the standard input. The NATS stanza must permit `evt.platform.notification.raised.v1` before this version runs. `compose.yaml` keeps its own development database, which is a development convenience.
 
 ## Project status
 
-Offered: capture by link and with the text from the browser extension. Data Export import is built, but no route of Platform leads to the upload yet. Not offered: the official account connection and the own-media sync, which stay in code, disabled by default.
+Offered: capture by link and with the text from the browser extension, and the own posts of a connected account. Data Export import is built, but no route of Platform leads to the upload yet.
 
-The process foundation, explicit capture, SocialSource outbox, official account connection/capability lifecycle, supported own-media synchronization, synthetic-fixture-backed Data Export intake, and the item-9 lifecycle controls are implemented and gated locally. The service binary runs the browser-command consumer, the outbox relay and the deletion-acknowledgement consumer, and optionally the OAuth runtime, the own-media scheduler and the Data Export worker. Nothing in it starts privacy deletion or Knowledge completion linkage yet. Real-export parser compatibility, live provider validation, legacy monolith cutover, and separately approved provider writes remain future work. `DEVELOPMENT.md` records the exact local and CI gate commands.
+The process foundation, explicit capture, SocialSource outbox, the connection of a professional account with its own posts, synthetic-fixture-backed Data Export intake, and the item-9 lifecycle controls are implemented and gated locally. The service binary runs the browser-command consumer, the outbox relay and the deletion-acknowledgement consumer, the work for connected accounts, and optionally the Data Export worker. Nothing in it starts privacy deletion or Knowledge completion linkage yet. Real-export parser compatibility, live provider validation, legacy monolith cutover, and separately approved provider writes remain future work. `DEVELOPMENT.md` records the exact local and CI gate commands.

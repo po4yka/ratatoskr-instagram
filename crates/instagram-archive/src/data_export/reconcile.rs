@@ -203,7 +203,7 @@ async fn reconcile_record(
     }
 
     let media_id = matches.first().map_or_else(
-        || publishing::source_identity(owner, canonical_url),
+        || publishing::permalink_identity(owner, canonical_url),
         |row| row.0,
     );
     if matches.is_empty() {

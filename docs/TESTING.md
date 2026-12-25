@@ -2,10 +2,11 @@
 
 Required tests:
 
-- OAuth/account binding, encrypted credentials, refresh/revoke, scopes, and capability drift.
-- Own-media capability no-op, current-generation binding, bounded request grammar, strict synthetic
-  provider fixtures, durable cursor resume, completion-only watermark, atomic retained/refreshed/new
-  authority, downgrade-at-finalization refusal, raw BlobRef truth, and outbox idempotence.
+- Account commands: the checks before a token is stored, one account for each user, and a token that no
+  argument, output, error or log holds.
+- Refresh: its times, daily tries, and one notification for one lost token.
+- Own posts: paging, an interrupted walk, the limit of facts, one source with a capture, which text wins,
+  edits, removal, disconnect and deletion of the connection. `test_support::fake_meta` stands in for Meta.
 - URL classification/canonicalization and malicious URL cases.
 - Explicit Share/Browser capture idempotency and provenance.
 - Captured text: hand-over to Knowledge, newest wins, history, no loss by a link, one owner only, removal.

@@ -7,8 +7,6 @@
 
 use std::collections::BTreeSet;
 
-use sha2::Digest as _;
-
 use ratatoskr_instagram_archive::privacy_deletion::{
     CAPTURE_DELETION_CLASSIFICATIONS, CONNECTION_DELETION_CLASSIFICATIONS, DeletionRequest,
     DeletionStore, DeletionTarget, OWNED_DATA_CLASSES, PrivacyDeletionError,
@@ -106,8 +104,8 @@ async fn preview_matches_apply_counts_for_unchanged_state() {
     sqlx::query(
         "insert into instagram_archive.accounts \
          (account_id, user_ref, provider_account_id, username, account_type, connection_status, \
-          scopes, connected_at) values ($1, $2, $3, 'redacted', 'business', 'connected', \
-          array['instagram_business_basic'], now())",
+          connected_at, updated_at, sync_due_at) \
+         values ($1, $2, $3, 'redacted', 'business', 'connected', now(), now(), now())",
     )
     .bind(account_id)
     .bind(owner)
@@ -308,201 +306,6 @@ async fn deleting_a_capture_commits_complete_erasure_audit_and_one_removal() {
     for forbidden in ["instagram.com", "private caption", private_note] {
         assert!(!audit_json.contains(forbidden), "audit leaked {forbidden}");
     }
-
-    test.cleanup().await.expect("cleanup must drop");
-}
-
-#[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one end-to-end connection fixture contrasts the erasure with the capture that stays"
-)]
-async fn connection_deletion_erases_credentials_and_exclusive_state_but_preserves_an_explicit_capture()
- {
-    let test = TestDatabase::create().await.expect("a fresh test database");
-    let pool = test.database.pool();
-    let owner = uuid::Uuid::now_v7();
-    let account_id = uuid::Uuid::now_v7();
-    sqlx::query(
-        "insert into instagram_archive.accounts \
-         (account_id, user_ref, provider_account_id, username, account_type, connection_status, \
-          scopes, connected_at) values ($1, $2, 'provider-shared', 'private-username', \
-          'business', 'connected', array['instagram_business_basic'], now())",
-    )
-    .bind(account_id)
-    .bind(owner)
-    .execute(pool)
-    .await
-    .expect("account stores");
-    sqlx::query(
-        "insert into instagram_archive.credentials \
-         (credential_id, account_id, access_token_envelope, refresh_token_envelope, key_version, \
-          granted_permissions) values ($1, $2, $3, $4, 1, array['instagram_business_basic'])",
-    )
-    .bind(uuid::Uuid::now_v7())
-    .bind(account_id)
-    .bind(vec![0x11_u8; 32])
-    .bind(vec![0x22_u8; 32])
-    .execute(pool)
-    .await
-    .expect("encrypted credential stores");
-    let raw_record_id = uuid::Uuid::now_v7();
-    let raw_body = b"official raw response of the connected account";
-    let raw_digest = sha2::Sha256::digest(raw_body).to_vec();
-    sqlx::query(
-        "insert into instagram_archive.raw_records \
-         (raw_record_id, record_kind, blob_ref, content_hash, byte_size, body, observed_at) \
-         values ($1, 'api_response', 'official-shared-raw', $2, $3, $4, now())",
-    )
-    .bind(raw_record_id)
-    .bind(&raw_digest)
-    .bind(i64::try_from(raw_body.len()).expect("synthetic size fits"))
-    .bind(raw_body.as_slice())
-    .execute(pool)
-    .await
-    .expect("official raw stores");
-    let media_id = uuid::Uuid::now_v7();
-    sqlx::query(
-        "insert into instagram_archive.media \
-         (media_id, account_id, provider_media_id, permalink, media_type, acquisition_method, \
-          saved_authority, upstream_status) values ($1, $2, 'provider-media-shared', \
-          'https://www.instagram.com/p/CONNECTIONSHARED/', 'image', 'official_api', \
-          'authoritative_platform_state', 'available')",
-    )
-    .bind(media_id)
-    .bind(account_id)
-    .execute(pool)
-    .await
-    .expect("official media stores");
-    let revision_id = uuid::Uuid::now_v7();
-    sqlx::query(
-        "insert into instagram_archive.media_revisions \
-         (revision_id, media_id, raw_record_id, parser_version, resolved_at) \
-         values ($1, $2, $3, 'instagram.official.v1', now())",
-    )
-    .bind(revision_id)
-    .bind(media_id)
-    .bind(raw_record_id)
-    .execute(pool)
-    .await
-    .expect("official revision stores");
-    sqlx::query("update instagram_archive.media set current_revision_id = $2 where media_id = $1")
-        .bind(media_id)
-        .bind(revision_id)
-        .execute(pool)
-        .await
-        .expect("current revision links");
-    let capture_id = uuid::Uuid::now_v7();
-    sqlx::query(
-        "insert into instagram_archive.captures \
-         (capture_id, user_ref, canonical_url, acquisition_method, saved_authority, \
-          client_source, status, captured_at) values ($1, $2, \
-          'https://www.instagram.com/p/CONNECTIONSHARED/', 'share_extension', \
-          'explicit_user_capture', 'ios_share_extension', 'preserved', now())",
-    )
-    .bind(capture_id)
-    .bind(owner)
-    .execute(pool)
-    .await
-    .expect("explicit capture stores");
-
-    DeletionStore::new(&test.database)
-        .apply(DeletionRequest {
-            operation_id: uuid::Uuid::now_v7(),
-            user_ref: owner,
-            target: DeletionTarget::Connection(account_id),
-        })
-        .await
-        .expect("connection deletion succeeds");
-
-    let counts: (i64, i64, i64, i64, i64, i64) = sqlx::query_as(
-        "select \
-           (select count(*) from instagram_archive.accounts where account_id = $1), \
-           (select count(*) from instagram_archive.credentials where account_id = $1), \
-           (select count(*) from instagram_archive.captures where capture_id = $2), \
-           (select count(*) from instagram_archive.media where media_id = $3), \
-           (select count(*) from instagram_archive.media_revisions where media_id = $3), \
-           (select count(*) from instagram_archive.raw_records where raw_record_id = $4)",
-    )
-    .bind(account_id)
-    .bind(capture_id)
-    .bind(media_id)
-    .bind(raw_record_id)
-    .fetch_one(pool)
-    .await
-    .expect("connection cleanup counts read");
-    assert_eq!(counts, (0, 0, 1, 0, 0, 0));
-
-    test.cleanup().await.expect("cleanup must drop");
-}
-
-#[tokio::test]
-async fn connection_only_sources_each_emit_one_removal_and_completed_replay_is_idempotent() {
-    let test = TestDatabase::create().await.expect("a fresh test database");
-    let pool = test.database.pool();
-    let owner = uuid::Uuid::now_v7();
-    let account_id = uuid::Uuid::now_v7();
-    sqlx::query(
-        "insert into instagram_archive.accounts \
-         (account_id, user_ref, provider_account_id, username, account_type, connection_status, \
-          scopes, connected_at) values ($1, $2, 'provider-exclusive', 'redacted', \
-          'business', 'connected', array['instagram_business_basic'], now())",
-    )
-    .bind(account_id)
-    .bind(owner)
-    .execute(pool)
-    .await
-    .expect("exclusive account stores");
-    for (provider_id, suffix) in [("exclusive-one", "ONLYONE1"), ("exclusive-two", "ONLYTWO2")] {
-        sqlx::query(
-            "insert into instagram_archive.media \
-             (media_id, account_id, provider_media_id, permalink, media_type, acquisition_method, \
-              saved_authority, upstream_status) values ($1, $2, $3, $4, 'image', 'official_api', \
-              'authoritative_platform_state', 'available')",
-        )
-        .bind(uuid::Uuid::now_v7())
-        .bind(account_id)
-        .bind(provider_id)
-        .bind(format!("https://www.instagram.com/p/{suffix}/"))
-        .execute(pool)
-        .await
-        .expect("connection-only media stores");
-    }
-    let request = DeletionRequest {
-        operation_id: uuid::Uuid::now_v7(),
-        user_ref: owner,
-        target: DeletionTarget::Connection(account_id),
-    };
-    let store = DeletionStore::new(&test.database);
-    let first = store.apply(request).await.expect("first deletion succeeds");
-    let replay = store
-        .apply(request)
-        .await
-        .expect("completed replay succeeds");
-    assert_eq!(replay, first);
-
-    let counts: (i64, i64, i64, i64, i64) = sqlx::query_as(
-        "select \
-           (select count(*) from instagram_archive.accounts where account_id = $1), \
-           (select count(*) from instagram_archive.media where account_id = $1), \
-           (select count(*) from instagram_archive.outbox \
-            where subject = 'evt.social.source.removed.v1'), \
-           (select count(*) from instagram_archive.local_source_removals \
-            where operation_id = $2), \
-           (select count(*) from instagram_archive.deletion_operations \
-            where operation_id = $2)",
-    )
-    .bind(account_id)
-    .bind(request.operation_id)
-    .fetch_one(pool)
-    .await
-    .expect("replay counts read");
-    assert_eq!(counts, (0, 0, 2, 2, 1));
-    assert_eq!(
-        first.effects.len(),
-        OWNED_DATA_CLASSES.len(),
-        "one total effect audit is retained"
-    );
 
     test.cleanup().await.expect("cleanup must drop");
 }

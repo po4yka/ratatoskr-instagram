@@ -19,26 +19,6 @@ const TAG_LEN: usize = 16;
 const HEADER_LEN: usize = 1 + 4 + NONCE_LEN;
 const DOMAIN: &[u8] = b"ratatoskr.instagram.credential.v1\0";
 
-/// The semantic kind bound into an encrypted envelope.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TokenKind {
-    /// Provider access token.
-    Access,
-    /// Provider refresh token, when the flow supplies one.
-    Refresh,
-    /// OAuth PKCE verifier retained only while a flow is live.
-    PkceVerifier,
-}
-
-/// The database subject and semantic kind authenticated with the ciphertext.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TokenBinding {
-    /// Account or OAuth-flow identity that owns the material.
-    pub subject_id: Uuid,
-    /// Meaning of the plaintext.
-    pub kind: TokenKind,
-}
-
 /// Validated version-to-key mapping with one current write version.
 #[derive(Clone)]
 pub struct CredentialKeyring {
@@ -81,16 +61,12 @@ impl CredentialKeyring {
         self.current_version
     }
 
-    /// Seals a secret using the current key and binding.
+    /// Seals a secret for one account, using the current key.
     ///
     /// # Errors
     ///
     /// Returns a redacted [`CryptoError`] when sealing is unavailable or fails.
-    pub fn seal(
-        &self,
-        binding: TokenBinding,
-        plaintext: &SecretString,
-    ) -> Result<Vec<u8>, CryptoError> {
+    pub fn seal(&self, account_id: Uuid, plaintext: &SecretString) -> Result<Vec<u8>, CryptoError> {
         let key = self
             .keys
             .get(&self.current_version)
@@ -98,7 +74,7 @@ impl CredentialKeyring {
         let cipher = Aes256Gcm::new(<&Key<Aes256Gcm>>::from(key));
         let mut nonce_bytes = [0_u8; NONCE_LEN];
         rand::rng().fill_bytes(&mut nonce_bytes);
-        let aad = associated_data(binding);
+        let aad = associated_data(account_id);
         let ciphertext = cipher
             .encrypt(
                 <&Nonce<_>>::from(&nonce_bytes),
@@ -121,11 +97,7 @@ impl CredentialKeyring {
     /// # Errors
     ///
     /// Returns a redacted [`CryptoError`] for malformed, unknown, or unauthentic data.
-    pub fn open(
-        &self,
-        binding: TokenBinding,
-        envelope: &[u8],
-    ) -> Result<SecretString, CryptoError> {
+    pub fn open(&self, account_id: Uuid, envelope: &[u8]) -> Result<SecretString, CryptoError> {
         if envelope.len() < HEADER_LEN + TAG_LEN {
             return Err(CryptoError::MalformedEnvelope);
         }
@@ -147,7 +119,7 @@ impl CredentialKeyring {
             return Err(CryptoError::MalformedEnvelope);
         };
         let cipher = Aes256Gcm::new(<&Key<Aes256Gcm>>::from(key));
-        let aad = associated_data(binding);
+        let aad = associated_data(account_id);
         let plaintext = cipher
             .decrypt(
                 <&Nonce<_>>::from(nonce_bytes),
@@ -162,16 +134,9 @@ impl CredentialKeyring {
     }
 }
 
-fn associated_data(binding: TokenBinding) -> Vec<u8> {
-    let mut aad = Vec::with_capacity(DOMAIN.len() + 16 + 1);
-    aad.extend_from_slice(DOMAIN);
-    aad.extend_from_slice(binding.subject_id.as_bytes());
-    aad.push(match binding.kind {
-        TokenKind::Access => 1,
-        TokenKind::Refresh => 2,
-        TokenKind::PkceVerifier => 3,
-    });
-    aad
+/// Binds a ciphertext to its account, so an envelope of one account does not open for another.
+fn associated_data(account_id: Uuid) -> Vec<u8> {
+    [DOMAIN, account_id.as_bytes()].concat()
 }
 
 /// Redacted authenticated-envelope failure.
@@ -187,9 +152,6 @@ pub enum CryptoError {
     /// Authentication failed due to tampering, substitution, or a wrong key.
     #[error("credential envelope authentication failed")]
     AuthenticationFailed,
-    /// RED-phase implementation marker.
-    #[error("credential encryption is unsupported")]
-    Unsupported,
 }
 
 #[cfg(test)]
@@ -201,24 +163,15 @@ mod tests {
             .expect("the selected test key exists")
     }
 
-    fn binding(kind: TokenKind) -> TokenBinding {
-        TokenBinding {
-            subject_id: Uuid::from_u128(0x018f_1a2b_3c4d_7e6f_8a9b_0c1d_2e3f_4a5b),
-            kind,
-        }
-    }
+    const ACCOUNT: Uuid = Uuid::from_u128(0x018f_1a2b_3c4d_7e6f_8a9b_0c1d_2e3f_4a5b);
 
     #[test]
     fn token_encryption_round_trip() {
         let keyring = keyring();
         let secret = SecretString::from("IGQVJsynthetic_access_token");
-        let sealed = keyring
-            .seal(binding(TokenKind::Access), &secret)
-            .expect("sealing succeeds");
+        let sealed = keyring.seal(ACCOUNT, &secret).expect("sealing succeeds");
         assert_ne!(sealed, secret.expose_secret().as_bytes());
-        let opened = keyring
-            .open(binding(TokenKind::Access), &sealed)
-            .expect("opening succeeds");
+        let opened = keyring.open(ACCOUNT, &sealed).expect("opening succeeds");
         assert_eq!(opened.expose_secret(), secret.expose_secret());
     }
 
@@ -226,11 +179,9 @@ mod tests {
     fn equal_plaintexts_use_distinct_nonces() {
         let keyring = keyring();
         let secret = SecretString::from("same-token");
-        let first = keyring
-            .seal(binding(TokenKind::Access), &secret)
-            .expect("first seal succeeds");
+        let first = keyring.seal(ACCOUNT, &secret).expect("first seal succeeds");
         let second = keyring
-            .seal(binding(TokenKind::Access), &secret)
+            .seal(ACCOUNT, &secret)
             .expect("second seal succeeds");
         assert_ne!(first, second);
     }
@@ -238,12 +189,12 @@ mod tests {
     #[test]
     fn wrong_key_version_is_refused() {
         let sealed = keyring()
-            .seal(binding(TokenKind::Access), &SecretString::from("secret"))
+            .seal(ACCOUNT, &SecretString::from("secret"))
             .expect("seal succeeds");
         let other = CredentialKeyring::new(8, BTreeMap::from([(8, [0x24; KEY_LEN])]))
             .expect("other key exists");
         assert!(matches!(
-            other.open(binding(TokenKind::Access), &sealed),
+            other.open(ACCOUNT, &sealed),
             Err(CryptoError::UnknownKeyVersion)
         ));
     }
@@ -252,33 +203,20 @@ mod tests {
     fn tampered_envelope_is_refused() {
         let keyring = keyring();
         let mut sealed = keyring
-            .seal(binding(TokenKind::Access), &SecretString::from("secret"))
+            .seal(ACCOUNT, &SecretString::from("secret"))
             .expect("seal succeeds");
         if let Some(byte) = sealed.last_mut() {
             *byte ^= 1;
         }
-        assert!(keyring.open(binding(TokenKind::Access), &sealed).is_err());
+        assert!(keyring.open(ACCOUNT, &sealed).is_err());
     }
 
     #[test]
     fn account_substitution_is_refused() {
         let keyring = keyring();
         let sealed = keyring
-            .seal(binding(TokenKind::Access), &SecretString::from("secret"))
+            .seal(ACCOUNT, &SecretString::from("secret"))
             .expect("seal succeeds");
-        let substituted = TokenBinding {
-            subject_id: Uuid::now_v7(),
-            kind: TokenKind::Access,
-        };
-        assert!(keyring.open(substituted, &sealed).is_err());
-    }
-
-    #[test]
-    fn token_kind_substitution_is_refused() {
-        let keyring = keyring();
-        let sealed = keyring
-            .seal(binding(TokenKind::Access), &SecretString::from("secret"))
-            .expect("seal succeeds");
-        assert!(keyring.open(binding(TokenKind::Refresh), &sealed).is_err());
+        assert!(keyring.open(Uuid::now_v7(), &sealed).is_err());
     }
 }

@@ -5,8 +5,8 @@
 3. Implement explicit capture intake, URL canonicalization, and idempotency.
 4. Take the text of a post from the browser extension and keep its revisions.
 5. Publish SocialSource and integrate with Knowledge.
-6. Add encrypted official account OAuth and capability discovery. **Code complete, not offered by the product.**
-7. Add own-media synchronization for supported account types. **Code complete, not offered by the product.**
+6. Connect a professional account with an encrypted token and its refresh. **Complete against a local fake of Meta.**
+7. Read and publish the own posts of a connected account. **Complete against a local fake of Meta.**
 8. Implement immutable safe Data Export intake, versioned parser, and completeness report.
 9. Add privacy deletion and restartable parser reprocessing tooling. **Complete.**
 10. Add separately approved provider writes only after explicit ADR/consent design.

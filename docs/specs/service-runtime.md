@@ -17,7 +17,7 @@ The relay of the outbox, the consumers, the inbox, the supervision and the readi
 
 - Logs are JSON, with a configurable filter. If the log pipeline cannot start, the process does not start.
 - The first record names the service, its version and its git SHA, and shows the effective configuration without secrets.
-- A bus needs no token of Meta.
+- A bus needs no token of Meta. The process starts without an account and without the token keys.
 - The process serves both listeners as soon as they are bound, also while the bus is down. It tries the bus again until it answers, and only then starts the relay and the consumers.
 
 | Exit code | Meaning |
@@ -51,7 +51,7 @@ The relay of the outbox, the consumers, the inbox, the supervision and the readi
 | `ratatoskr_instagram_deletion_acks` | Consumes Knowledge's acknowledgements | The bus answered once |
 | `outbox_upkeep` | Queues unacknowledged removals again, sets the outbox gauges, deletes finished rows | A bus is configured |
 | `data_export_worker` | Imports the exports | `RATATOSKR__DATA_EXPORT__ENABLED` |
-| `own_media_scheduler` | Syncs the own media | `RATATOSKR__OWN_MEDIA__ENABLED` |
+| `own_media` | Each minute: refreshes the tokens that are due and runs the passes that are due ([own-media-sync.md](own-media-sync.md)) | The token keys are configured |
 
 - A task that ends, fails or panics is down and starts again after 1 to 30 seconds. The other tasks and both listeners keep running, and the process does not exit.
 - `outbox` is down with `publish_failed` when the oldest unpublished row has failed three times, or has failed and is older than 300 seconds. It is up again after that row is published. An undeliverable row does not make it down.
@@ -65,7 +65,7 @@ The relay of the crate can delete each row some time after its publish. This ser
 - A removal must stay until Knowledge acknowledges it, because the service queues it again ([removal-acknowledgement.md](removal-acknowledgement.md)).
 - The row of a captured or updated fact is the record that the source was published and with which content. Later work reads it.
 
-The service uses the relay of the crate and no relay of its own, because a repeat needs only one more statement: it clears `published_at`, and the relay publishes the row again. `outbox_upkeep` deletes what nothing reads any more, 7 days after its publish: the operation reports, and the removals that Knowledge applied. A refused removal stays for the operator.
+The service uses the relay of the crate and no relay of its own, because a repeat needs only one more statement: it clears `published_at`, and the relay publishes the row again. `outbox_upkeep` deletes what nothing reads any more, 7 days after its publish: the operation reports, the notifications, and the removals that Knowledge applied. A refused removal stays for the operator.
 
 ## Stop
 
@@ -76,11 +76,11 @@ The service uses the relay of the crate and no relay of its own, because a repea
 
 - One function opens every NATS connection and sets the inbox prefix `_INBOX_instagram`.
 - `deploy/nats/identity.conf` is a byte-equal copy of the `INSTAGRAM` stanza of the deployed ACL. Its only subscribe permission is `_INBOX_instagram.>`.
-- Under that stanza, the service verifies its durable, pulls from it, and publishes `evt.platform.operation.reported.v1` with a JetStream acknowledgement.
+- Under that stanza, the service verifies its durable, pulls from it, and publishes `evt.platform.operation.reported.v1` with a JetStream acknowledgement. The stanza also permits `evt.platform.notification.raised.v1`. Without that right a notification stays in the outbox, and `outbox` fails with `publish_failed`.
 
 ## Files for the operator
 
-- `deploy/systemd/instagram.conf.example` sets every key that the capture flow needs: both listeners, the bus URL and the seed path `/etc/ratatoskr/instagram.nkey` under `RATATOSKR__BUS__NKEY_SEED_PATH`. It names the database `ratatoskr` on port 5432 with the role `ratatoskr_instagram`. A test loads it through the configuration loader.
+- `deploy/systemd/instagram.conf.example` sets every key that the capture flow needs: both listeners, the bus URL and the seed path `/etc/ratatoskr/instagram.nkey` under `RATATOSKR__BUS__NKEY_SEED_PATH`. It names the database `ratatoskr` on port 5432 with the role `ratatoskr_instagram`. It also shows the token keys, as comments. A test loads it through the configuration loader.
 - `deploy/systemd/ratatoskr-instagram.service` runs `/usr/local/bin/ratatoskr-instagram-archive` as the user `ratatoskr-instagram`, after `check-config`, as a part of `ratatoskr.target`. It reads `/etc/ratatoskr/instagram.conf` and writes its log to `/mnt/nvme/ratatoskr/logs/instagram.log`. The process can write only below `/mnt/nvme/ratatoskr/blobs/ratatoskr-instagram`, which only Data Export needs. The memory and CPU limits are starting values and are not measured.
 - `deploy/sysusers.d/ratatoskr-instagram.conf` declares that user.
 - `deploy/postgres/role.sql` creates that role without a password and without the superuser, createdb, createrole, replication and bypassrls rights. It grants `connect, create` on `ratatoskr` and revokes the `public` schema.

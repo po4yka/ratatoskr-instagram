@@ -5,18 +5,23 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ratatoskr_instagram_archive::Database;
+use ratatoskr_instagram_archive::account::refresh_due_tokens;
 use ratatoskr_instagram_archive::credentials::crypto::CredentialKeyring;
 use ratatoskr_instagram_archive::data_export::DataExportWorker;
-use ratatoskr_instagram_archive::own_media::{OwnMediaSyncConfig, OwnMediaSyncExecutor};
-use ratatoskr_instagram_archive::provider::InstagramProvider;
+use ratatoskr_instagram_archive::meta::MetaClient;
+use ratatoskr_instagram_archive::own_media::{OwnMediaConfig, run_due_passes};
 use ratatoskr_instagram_archive::publishing::{
     KEEP_FINISHED, ResendPolicy, delete_finished, queue_due_removals, refresh_gauges,
 };
 use ratatoskr_service_runtime::Supervisor;
-use tokio::time::{Instant, MissedTickBehavior};
+use tokio::time::Instant;
 
 /// The wait between two looks at the outbox. The shortest wait of a removal is 30 seconds.
 pub const OUTBOX_INTERVAL: Duration = Duration::from_secs(5);
+
+/// The wait between two looks for an account that is due. An account that an operator has just
+/// connected is read after at most this time.
+pub const OWN_MEDIA_INTERVAL: Duration = Duration::from_secs(60);
 
 /// The wait between two deletions of finished outbox rows, while no more are left.
 const CLEANUP_INTERVAL: Duration = Duration::from_hours(1);
@@ -77,48 +82,39 @@ pub fn import_exports(tasks: &mut Supervisor, worker: DataExportWorker) {
     });
 }
 
-/// Runs the disabled-by-default own-media passes of the due accounts. The first pass starts after
-/// one interval, and a shutdown drops the pass in progress.
+/// Refreshes the tokens and reads the posts of the connected accounts that are due.
+///
+/// Without a connected account a pass finds nothing to do. When Meta does not answer, the component
+/// stays ready: the next pass tries again, and nothing else of the process needs Meta.
 pub fn sync_own_media(
     tasks: &mut Supervisor,
     database: Database,
     keyring: CredentialKeyring,
-    provider: Arc<dyn InstagramProvider>,
-    config: OwnMediaSyncConfig,
+    meta: MetaClient,
+    config: OwnMediaConfig,
+    interval: Duration,
 ) {
-    let keyring = Arc::new(keyring);
-    tasks.spawn("own_media_scheduler", move |attempt| {
-        let database = database.clone();
-        let (keyring, provider) = (Arc::clone(&keyring), Arc::clone(&provider));
+    let shared = Arc::new((database, keyring, meta));
+    tasks.spawn("own_media", move |attempt| {
+        let shared = Arc::clone(&shared);
         async move {
-            attempt.component.ready();
-            let executor =
-                OwnMediaSyncExecutor::new(&database, &keyring, provider.as_ref(), config);
-            let interval = Duration::from_secs(config.cadence_seconds);
+            let (database, keyring, meta) = shared.as_ref();
             let work = async {
-                let mut ticker = tokio::time::interval_at(Instant::now() + interval, interval);
-                ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
                 loop {
-                    ticker.tick().await;
-                    match executor.run_due_once(time::OffsetDateTime::now_utc()).await {
-                        Ok(summary) => tracing::info!(
-                            attempted = summary.attempted,
-                            completed = summary.completed,
-                            capability_noops = summary.capability_noops,
-                            retryable = summary.retryable,
-                            failed = summary.failed,
-                            "own-media scheduler pass completed"
-                        ),
-                        Err(error) => tracing::error!(
-                            error_class = "own_media_scheduler_database",
-                            %error,
-                            "own-media scheduler pass failed"
-                        ),
-                    }
+                    let now = time::OffsetDateTime::now_utc();
+                    refresh_due_tokens(database, meta, keyring, now).await?;
+                    // The database answered. The first pass can take minutes, and nothing waits for it.
+                    attempt.component.ready();
+                    run_due_passes(database, meta, keyring, config, now).await?;
+                    tokio::time::sleep(interval).await;
                 }
             };
-            attempt.shutdown.run_until_cancelled(work).await;
-            Ok(())
+            // A page is one transaction, so a stop in the middle of a pass loses at most one page.
+            attempt
+                .shutdown
+                .run_until_cancelled(work)
+                .await
+                .unwrap_or(Ok(()))
         }
     });
 }

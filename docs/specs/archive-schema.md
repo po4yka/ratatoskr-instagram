@@ -9,9 +9,9 @@ The PostgreSQL schema `instagram_archive`, which only `ratatoskr-instagram` owns
 
 | Group | Tables |
 |---|---|
-| Accounts | `accounts`, `credentials`, `oauth_flows`, `account_permission_observations`, `account_capabilities`, `account_credential_audit`, `provider_api_usage` |
+| Accounts | `accounts`, `credentials`, `account_credential_audit` |
 | Media | `profiles`, `media`, `media_relations`, `media_revisions`, `raw_records` |
-| Own media | `own_media_sync_runs`, `own_media_sync_state`, `own_media_sync_items`, `own_media_authority` |
+| Own posts | `own_posts` |
 | Captures | `captures`, `capture_texts`, `capture_operations`, `capture_analysis_links`, `capture_notes` |
 | Reading | `library_posts` |
 | Data Export | `export_snapshots`, `import_runs`, `import_run_transitions`, `export_records`, `export_completeness_reports`, `export_reprocessing_runs`, `export_reprocessing_items` |
@@ -33,15 +33,17 @@ The PostgreSQL schema `instagram_archive`, which only `ratatoskr-instagram` owns
 - Each of these rules is a named CHECK constraint. The database refuses any other value.
 - An export receipt is unique per owner and archive digest. An operation identity is unique per owner. Normalized export records and reports belong to an owner through their run.
 - Provider identity columns that must be unique are unique in the database.
-- A row of `library_posts` names exactly one origin: a capture or an import run.
+- A row of `library_posts` names its origin: an import run, or a capture, an own post or both.
+- A user has at most one account that is not disconnected, and so has an Instagram account.
+- The shortcode of a capture and of an own post is a generated column of the permalink. It is unique for each user in both tables.
 - No foreign key crosses the schema boundary, in either direction. An identifier that another service owns is a plain column.
 
 ## Outbox and inbox
 
 `outbox` and `inbox` are the tables that `ratatoskr-service-runtime` defines, column for column. The service adds to `outbox`:
 
-- `aggregate_type` (`capture`, `media`, `account`, `import` or `operation`) and `aggregate_id`, which name the local record that a row is about;
-- the closed list of the four subjects that this service publishes;
+- `aggregate_type` (`capture`, `own_post`, `media`, `account`, `import` or `operation`) and `aggregate_id`, which name the local record that a row is about;
+- the closed list of the five subjects that this service publishes;
 - the acknowledgement columns below. Only rows with the subject `evt.social.source.removed.v1` can use them, and a named constraint refuses them on any other row.
 
 | Column | Rule |

@@ -136,115 +136,95 @@ fn debug_rendering_of_storage_redacts_the_database_url() {
     );
 }
 
-fn complete_oauth_environment() -> Vec<(&'static str, &'static str)> {
-    vec![
-        BUS_URL,
-        ("RATATOSKR__OAUTH__ENABLED", "true"),
-        ("RATATOSKR__OAUTH__CLIENT_ID", "123456789"),
-        ("RATATOSKR__OAUTH__CLIENT_SECRET", "synthetic-client-secret"),
-        (
-            "RATATOSKR__OAUTH__REDIRECT_URI",
-            "https://platform.example.test/v1/oauth/callback/instagram",
-        ),
-        (
-            "RATATOSKR__OAUTH__PLATFORM_RELAY_URL",
-            "https://platform.example.test/v1/oauth/relay",
-        ),
-        (
-            "RATATOSKR__OAUTH__PLATFORM_RELAY_TOKEN",
-            "synthetic-relay-token",
-        ),
-        ("RATATOSKR__OAUTH__GRAPH_VERSION", "v26.0"),
-        ("RATATOSKR__OAUTH__CURRENT_KEY_VERSION", "7"),
-        (
-            "RATATOSKR__OAUTH__KEYRING",
-            "7:QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=",
-        ),
-    ]
+const KEYRING: (&str, &str) = (
+    "RATATOSKR__CREDENTIALS__KEYRING",
+    "7:QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=",
+);
+const KEY_VERSION: (&str, &str) = ("RATATOSKR__CREDENTIALS__CURRENT_KEY_VERSION", "7");
+
+#[test]
+fn the_service_runs_without_keys_and_loads_them_when_both_are_set() {
+    let without = Config::from_environment([BUS_URL]).expect("no key is needed");
+    assert!(without.credentials.keyring().is_none());
+    assert_eq!(without.own_media.cadence_seconds, 3_600);
+    assert_eq!(without.own_media.facts_per_pass, 20);
+    assert_eq!(without.provider.base_url, "https://graph.instagram.com");
+
+    let with = Config::from_environment([BUS_URL, KEYRING, KEY_VERSION]).expect("the keys load");
+    assert!(with.credentials.keyring().is_some());
 }
 
 #[test]
-fn oauth_disabled_accepts_missing_secrets() {
-    let config = Config::from_environment([BUS_URL, ("RATATOSKR__OAUTH__ENABLED", "false")])
-        .expect("disabled OAuth needs no provider credentials");
-    assert!(!config.oauth.enabled);
-    assert!(config.oauth.client_secret.is_none());
-    assert!(config.oauth.keyring.is_none());
-}
-
-#[test]
-fn oauth_enabled_requires_complete_bounded_configuration() {
-    let error = Config::from_environment([("RATATOSKR__OAUTH__ENABLED", "true")])
-        .expect_err("enabled OAuth must fail closed without every secret and binding");
-    assert!(error.to_string().contains("OAUTH"), "{error}");
-
-    let mut excessive = complete_oauth_environment();
-    excessive.push(("RATATOSKR__OAUTH__CALL_BUDGET", "999999"));
-    assert!(Config::from_environment(excessive).is_err());
-}
-
-#[test]
-fn oauth_keyring_rejects_invalid_or_missing_current_version_without_echo() {
-    for keyring in [
-        "7:not-base64",
-        "8:QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=",
+fn a_key_that_cannot_be_used_is_refused_without_an_echo() {
+    for (keyring, version) in [
+        (Some("7:not-base64"), Some("7")),
+        (
+            Some("8:QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI="),
+            Some("7"),
+        ),
+        (Some("7:QkJCQkI="), Some("7")),
+        (Some(KEYRING.1), None),
+        (None, Some("7")),
     ] {
-        let mut entries = complete_oauth_environment();
-        if let Some((_, value)) = entries
-            .iter_mut()
-            .find(|(key, _)| *key == "RATATOSKR__OAUTH__KEYRING")
-        {
-            *value = keyring;
-        }
-        let error = Config::from_environment(entries).expect_err("invalid keyring is refused");
+        let mut entries = vec![BUS_URL];
+        entries.extend(keyring.map(|value| (KEYRING.0, value)));
+        entries.extend(version.map(|value| (KEY_VERSION.0, value)));
+        let error = Config::from_environment(entries).expect_err("the keys are refused");
         let rendered = error.to_string();
-        assert!(rendered.contains("KEYRING") || rendered.contains("CURRENT_KEY_VERSION"));
-        assert!(
-            !rendered.contains(keyring),
-            "key material leaked: {rendered}"
-        );
+        assert!(rendered.contains("RATATOSKR__CREDENTIALS__"), "{rendered}");
+        for part in ["QkJC", "not-base64"] {
+            assert!(!rendered.contains(part), "key material leaked: {rendered}");
+        }
     }
 }
 
 #[test]
-fn oauth_effective_config_omits_all_secret_fields() {
-    let config = Config::from_environment(complete_oauth_environment())
-        .expect("complete synthetic OAuth config loads");
-    let serialized = serde_json::to_string(&config).expect("effective config serializes");
-    for secret in [
-        "synthetic-client-secret",
-        "synthetic-relay-token",
-        "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=",
+fn the_effective_configuration_shows_no_key() {
+    let config = Config::from_environment([BUS_URL, KEYRING, KEY_VERSION]).expect("the keys load");
+    let serialized = serde_json::to_string(&config).expect("the configuration serializes");
+    for shown in [serialized, format!("{config:?}")] {
+        assert!(!shown.contains("QkJC"), "{shown}");
+    }
+}
+
+#[test]
+fn a_token_goes_to_meta_or_to_a_fake_on_this_host_only() {
+    let load =
+        |origin| Config::from_environment([BUS_URL, ("RATATOSKR__PROVIDER__BASE_URL", origin)]);
+    for origin in [
+        "https://graph.instagram.com",
+        "http://127.0.0.1:9000",
+        "http://[::1]:9000",
     ] {
-        assert!(!serialized.contains(secret), "secret leaked: {serialized}");
+        assert!(load(origin).is_ok(), "{origin}");
+    }
+    for origin in [
+        "http://graph.instagram.com",
+        "https://graph.instagram.com.example.org",
+        "https://example.org",
+        "http://10.0.0.9:9000",
+        "http://localhost:9000",
+        "http://127.0.0.1:9000@example.org",
+        "http://127.0.0.1:9000/path",
+        "",
+    ] {
+        assert!(load(origin).is_err(), "{origin}");
     }
 }
 
 #[test]
-fn production_provider_hosts_cannot_be_overridden() {
-    let mut entries = complete_oauth_environment();
-    entries.push(("RATATOSKR__OAUTH__PROVIDER_BASE_URL", "http://127.0.0.1:9"));
-    let error = Config::from_environment(entries).expect_err("production hosts stay fixed");
-    assert!(error.to_string().contains("PROVIDER_BASE_URL"));
-}
-
-#[test]
-fn own_media_scheduler_is_disabled_by_default_and_rejects_unbounded_limits() {
-    let defaults =
-        Config::from_environment([BUS_URL]).expect("configuration with the mandatory bus loads");
-    assert!(!defaults.own_media.enabled);
-
-    let mut entries = complete_oauth_environment();
-    entries.extend([
+fn the_pass_has_bounds_and_the_old_keys_are_unknown() {
+    for (key, value) in [
+        ("RATATOSKR__OWN_MEDIA__CADENCE_SECONDS", "299"),
+        ("RATATOSKR__OWN_MEDIA__CADENCE_SECONDS", "86401"),
+        ("RATATOSKR__OWN_MEDIA__FACTS_PER_PASS", "0"),
+        ("RATATOSKR__OWN_MEDIA__FACTS_PER_PASS", "501"),
         ("RATATOSKR__OWN_MEDIA__ENABLED", "true"),
-        ("RATATOSKR__OWN_MEDIA__CADENCE_SECONDS", "999999"),
-        ("RATATOSKR__OWN_MEDIA__ACCOUNTS_PER_TICK", "999999"),
-        ("RATATOSKR__OWN_MEDIA__PAGES_PER_RUN", "999999"),
-        ("RATATOSKR__OWN_MEDIA__CALL_BUDGET", "999999"),
-    ]);
-    let error = Config::from_environment(entries)
-        .expect_err("enabled own-media scheduling requires finite reviewed limits");
-    assert!(error.to_string().contains("OWN_MEDIA"));
+        ("RATATOSKR__OAUTH__ENABLED", "false"),
+    ] {
+        let error = Config::from_environment([BUS_URL, (key, value)]).expect_err("refused");
+        assert!(error.to_string().contains(key), "{error}");
+    }
 }
 
 #[test]

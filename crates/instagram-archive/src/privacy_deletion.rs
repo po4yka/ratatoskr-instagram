@@ -5,10 +5,6 @@ mod inventory;
 
 use uuid::Uuid;
 
-use crate::publishing::{
-    append_removal_fact, append_source_removal_fact, instant_from_time, own_media_source_identity,
-    source_identity,
-};
 use crate::{Database, PersistenceError};
 
 pub use inventory::{
@@ -20,18 +16,10 @@ pub use inventory::{
 pub enum OwnedDataClass {
     /// `instagram_archive.accounts`.
     Accounts,
-    /// `instagram_archive.account_capabilities`.
-    AccountCapabilities,
     /// `instagram_archive.account_credential_audit`.
     AccountCredentialAudit,
-    /// `instagram_archive.account_permission_observations`.
-    AccountPermissionObservations,
     /// `instagram_archive.credentials`.
     Credentials,
-    /// `instagram_archive.oauth_flows`.
-    OAuthFlows,
-    /// `instagram_archive.provider_api_usage`.
-    ProviderApiUsage,
     /// `instagram_archive.profiles`.
     Profiles,
     /// `instagram_archive.media`.
@@ -40,14 +28,8 @@ pub enum OwnedDataClass {
     MediaRelations,
     /// `instagram_archive.media_revisions`.
     MediaRevisions,
-    /// `instagram_archive.own_media_sync_state`.
-    OwnMediaSyncState,
-    /// `instagram_archive.own_media_sync_runs`.
-    OwnMediaSyncRuns,
-    /// `instagram_archive.own_media_sync_items`.
-    OwnMediaSyncItems,
-    /// `instagram_archive.own_media_authority`.
-    OwnMediaAuthority,
+    /// `instagram_archive.own_posts`.
+    OwnPosts,
     /// `instagram_archive.captures`.
     Captures,
     /// `instagram_archive.capture_texts`.
@@ -96,20 +78,13 @@ impl OwnedDataClass {
     pub const fn key(self) -> &'static str {
         match self {
             Self::Accounts => "table:accounts",
-            Self::AccountCapabilities => "table:account_capabilities",
             Self::AccountCredentialAudit => "table:account_credential_audit",
-            Self::AccountPermissionObservations => "table:account_permission_observations",
             Self::Credentials => "table:credentials",
-            Self::OAuthFlows => "table:oauth_flows",
-            Self::ProviderApiUsage => "table:provider_api_usage",
             Self::Profiles => "table:profiles",
             Self::Media => "table:media",
             Self::MediaRelations => "table:media_relations",
             Self::MediaRevisions => "table:media_revisions",
-            Self::OwnMediaSyncState => "table:own_media_sync_state",
-            Self::OwnMediaSyncRuns => "table:own_media_sync_runs",
-            Self::OwnMediaSyncItems => "table:own_media_sync_items",
-            Self::OwnMediaAuthority => "table:own_media_authority",
+            Self::OwnPosts => "table:own_posts",
             Self::Captures => "table:captures",
             Self::CaptureTexts => "table:capture_texts",
             Self::CaptureOperations => "table:capture_operations",

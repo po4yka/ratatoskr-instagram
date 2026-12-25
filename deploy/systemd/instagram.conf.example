@@ -14,3 +14,7 @@ RATATOSKR__BUS__NKEY_SEED_PATH=/etc/ratatoskr/instagram.nkey
 # A social.source.removed.v1 fact is kept and published again until Knowledge acknowledges it, because the events stream drops its oldest messages after 7 days or at 1 GiB. The first repeat is sent RESEND_AFTER_SECONDS after the original (30 to 86400), and each later wait doubles up to RESEND_CAP_SECONDS (at least RESEND_AFTER_SECONDS, at most 604800). The stream collapses a repeated message id inside its 120 second duplicate window, so a delay below 120 only changes the log; the default 600 is deliberate and 30 exists for tests.
 RATATOSKR__TOMBSTONE__RESEND_AFTER_SECONDS=600
 RATATOSKR__TOMBSTONE__RESEND_CAP_SECONDS=21600
+
+# The own posts of a connected professional account. The two keys encrypt its token, and without them `connect` is refused and nothing is read. KEYRING holds version:key entries separated by commas; make a key with `openssl rand -base64 32`. Keep an old entry until the token is sealed with the new one, at the latest after 30 days. The account itself is connected with `ratatoskr-instagram-archive connect USER-UUID`, with the token on the standard input and never in this file.
+#RATATOSKR__CREDENTIALS__KEYRING=1:CHANGE-ME
+#RATATOSKR__CREDENTIALS__CURRENT_KEY_VERSION=1

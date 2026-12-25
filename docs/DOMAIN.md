@@ -2,7 +2,7 @@
 
 ## Terms
 
-- **Account connection** (in code, not offered by the product): supported Instagram identity, capabilities, scopes, and credential status.
+- **Account connection:** one professional Instagram account of a user, its token and its state.
 - **Acquisition method:** `OfficialApi`, `ShareExtension`, `BrowserExtension`,
   `SentLink`, `PublicResolution`, `DataExport`, or `LegacyImport`.
 - **Saved authority:** `ExplicitUserCapture`, `ExportObservation`, `AuthoritativePlatformState` (own

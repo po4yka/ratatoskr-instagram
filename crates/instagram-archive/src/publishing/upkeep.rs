@@ -38,7 +38,7 @@ fn gauge_value(count: i64) -> f64 {
 }
 
 /// Deletes up to `limit` finished rows that were published more than `age` ago, and returns how
-/// many: operation reports, and removals that Knowledge applied.
+/// many: operation reports, notifications, and removals that Knowledge applied.
 ///
 /// A captured or updated fact stays, because later work reads it to decide whether and as what a
 /// source is published. A refused removal stays for the operator.
@@ -55,7 +55,9 @@ pub async fn delete_finished(
         "with old as materialized ( \
              select message_id from instagram_archive.outbox \
              where published_at < clock_timestamp() - make_interval(secs => $1) \
-               and (subject = 'evt.platform.operation.reported.v1' or ack_outcome = 'applied') \
+               and (subject in ('evt.platform.operation.reported.v1', \
+                                'evt.platform.notification.raised.v1') \
+                    or ack_outcome = 'applied') \
              limit $2 for update skip locked) \
          delete from instagram_archive.outbox as gone using old \
          where gone.message_id = old.message_id",

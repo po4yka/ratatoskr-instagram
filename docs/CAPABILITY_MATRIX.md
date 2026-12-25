@@ -6,7 +6,7 @@ The monolith resolved public embeds and took manual captures without a capabilit
 
 ## The matrix
 
-`ExplicitCapture`, `OwnAccountSync`, and `DataExport` are implemented and report `Supported`. `PublicResolution` is `NotSupported`: a capture asks the provider nothing, and the mode stays only because the contract vocabulary has its method. `Supported` speaks of the code, not of the product: the product offers `ExplicitCapture` and `DataExport`. It does not offer `OwnAccountSync`, which is disabled by default. Data Export support means authenticated raw-first import of the one admitted synthetic-fixture grammar; it does not claim compatibility with every provider export or native Saved synchronization. Own-account support is conditional per connected account: only a current available `own_media_read` generation may contact the provider; unsupported types and missing permissions become recorded no-ops.
+`ExplicitCapture`, `OwnAccountSync`, and `DataExport` are implemented and report `Supported`. `PublicResolution` is `NotSupported`: a capture asks the provider nothing, and the mode stays only because the contract vocabulary has its method. `Supported` speaks of the code, not of a connected account. Data Export support means authenticated raw-first import of the one admitted synthetic-fixture grammar; it does not claim compatibility with every provider export or native Saved synchronization. `OwnAccountSync` works for a professional account that an operator connected, and does nothing without one.
 
 | Mode | Status | Wire acquisition methods | Authority ceiling |
 |---|---|---|---|
@@ -22,22 +22,17 @@ The monolith resolved public embeds and took manual captures without a capabilit
 |---|---|---|
 | Native Saved-list synchronization (personal account) | NotSupported | no supported provider surface exposes the personal Saved list |
 
-## Connected-account capability projection
+## What a connected account can do
 
-Every discovery generation replaces all six rows for one account. Business and creator accounts gain
-`account_identity_read` and `own_media_read` only when `instagram_business_basic` is observed as
-granted. Personal and unknown accounts gain nothing. `native_saved_read` is always `not_supported`.
-Publishing, comment management, and messaging additionally require their exact granted permission
-and separate external-write consent; item 6 requests neither and records them unavailable.
+| Function | State | Condition |
+|---|---|---|
+| Read the identity of the account | Supported | A business or creator account with `instagram_business_basic` |
+| Read the own posts | Supported | The same. At most the 10,000 newest posts, without stories |
+| Publish, comments, messages, insights | Not built | A provider write needs an ADR, its own scope and consent |
+| Read a personal account | Not supported | The API does not serve it |
 
-Closed reasons distinguish `granted`, unsupported account type, declined/expired/absent/unknown
-permission, missing write permission, missing write consent, provider non-support, revocation, and
-reauthorization required. The generation links to preserved raw permission evidence. Callers consume
-this projection and must never reinterpret the originally requested scope as a grant.
-
-The scheduler requests only the connected professional account's non-ephemeral media edge. Stories
-and native Saved remain outside the matrix. Returned foreign-owner items are refused. Provider
-media remains a reference; the service stores no media bytes.
+The proof of the permission is an answer of Meta to a read of one post, and never the scope that somebody
+asked for. The service stores no media bytes and no media URL.
 
 Instagram provides Ratatoskr with no API that reads a personal account's native Saved list. No mode may synthesize that claim: an explicit capture proves the user saved the item to Ratatoskr at `captured_at`, an export proves it was saved at some point in the past, and neither proves current native membership. Deleting a Ratatoskr capture likewise never implies a native unsave.
 
@@ -55,9 +50,9 @@ Nothing in the module offers a conversion that raises authority above a mode's c
 ## Upstream status versus preservation
 
 - For a capture nobody asks Instagram. The published `upstream_availability` is always `available`: the user had the post or its link at `captured_at`. The read routes say `available` only when the owner captured the text, and `unknown` otherwise.
-- For own media, `media.upstream_status` is what the official API answered.
+- An own post is `available` at the time when the official API last stated it. A post that an answer does not name keeps its state.
 - Absence from a later export deletes nothing. Only a deletion by the owner removes what is stored.
-- A capture is never reported as a complete backup. Connection deletion preserves explicit captures and Data Export holdings; parser reprocessing preserves `data_export` / `export_observation` provenance and never upgrades it.
+- A capture is never reported as a complete backup. Connection deletion deletes no explicit capture and no Data Export holding; parser reprocessing preserves `data_export` / `export_observation` provenance and never upgrades it.
 
 ## Alignment review: `ratatoskr-social-contracts`
 

@@ -2,10 +2,8 @@
 
 ## Goals
 
-Goals 1 and 2 exist in code, disabled by default. The product does not offer them.
-
-1. Connect supported professional accounts through official OAuth/capabilities.
-2. Archive own accessible media/account records when permitted.
+1. Connect a professional account with a token of its owner, and keep the token alive.
+2. Archive and publish the own posts of that account.
 3. Accept explicit user captures from mobile/browser clients.
 4. Take the text of a post from the browser extension, on a click of the user, and preserve provenance.
 5. Import user-provided Data Exports safely and version parsers.

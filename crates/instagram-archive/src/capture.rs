@@ -1,6 +1,6 @@
 //! Explicit capture intake persistence.
 //!
-//! Capture identity is the pair `(user_ref, canonical_url)`, enforced by a
+//! Capture identity is the owner and the shortcode of the permalink, enforced by a
 //! database uniqueness constraint, so duplicate deliveries of one share
 //! converge on the original record. A capture is preserved when it is stored: the
 //! service asks the provider nothing about it.
@@ -12,8 +12,11 @@ use uuid::Uuid;
 use crate::capture_text::{self, StatedText};
 use crate::database::Database;
 use crate::library;
+use crate::own_media;
 use crate::permalink::{self, PermalinkError};
-use crate::publishing::{FactKind, PublishError, append_fact, source_identity};
+use crate::publishing::{
+    FactKind, PublishError, append_fact, has_text, own_post_is_published, source_identity,
+};
 
 /// Which Ratatoskr client delivered the capture.
 ///
@@ -159,7 +162,7 @@ pub struct CaptureRecord {
 /// The outcome of one intake submission.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CaptureSubmission {
-    /// No capture existed for `(user_ref, canonical_url)`; one was created.
+    /// The owner had no capture of the post; one was created.
     Created(CaptureRecord),
     /// An earlier capture already held the identity; it is reused untouched.
     Reused(CaptureRecord),
@@ -215,7 +218,7 @@ impl Database {
     /// The URL is canonicalized first; the client source must map onto a
     /// contract acquisition method. Persistence runs in one transaction:
     /// the insert takes the uniqueness constraint on
-    /// `(user_ref, canonical_url)`, and a lost race reads the winner back.
+    /// `(user_ref, shortcode)`, and a lost race reads the winner back.
     ///
     /// # Errors
     ///
@@ -263,7 +266,7 @@ pub(crate) async fn submit_capture_in_transaction(
              (capture_id, user_ref, canonical_url, acquisition_method, saved_authority, \
               client_source, status, note, client_idempotency_key, captured_at) \
              values ($1, $2, $3, $4, $5, $6, 'preserved', $7, $8, $9) \
-             on conflict on constraint captures_user_canonical_key do nothing",
+             on conflict on constraint captures_user_shortcode_key do nothing",
     )
     .bind(Uuid::now_v7())
     .bind(request.user_ref)
@@ -278,13 +281,18 @@ pub(crate) async fn submit_capture_in_transaction(
     .await
     .map_err(CaptureError::Persistence)?;
     let created = inserted.rows_affected() == 1
-        || revive_removed(transaction, request, &permalink.url, acquisition_method)
-            .await
-            .map_err(CaptureError::Persistence)?;
+        || revive_removed(
+            transaction,
+            request,
+            &permalink.shortcode,
+            acquisition_method,
+        )
+        .await
+        .map_err(CaptureError::Persistence)?;
 
     // One read path serves both branches: on a won race the winner is the
     // row just inserted; on a lost race it is the earlier record.
-    let record = read_capture(transaction, request.user_ref, &permalink.url).await?;
+    let record = read_capture(transaction, request.user_ref, &permalink.shortcode).await?;
     if created {
         lift_removal_guard(transaction, request, &permalink.url)
             .await
@@ -316,7 +324,7 @@ pub(crate) async fn submit_capture_in_transaction(
 
 /// Publishes what the capture now says, and returns whether the fact carries `operation`.
 ///
-/// A new capture always gets its captured fact. A known one is published again only with a text,
+/// A source without a fact always gets its captured fact. A known one is published again only with a text,
 /// because Knowledge ends the operation with the analysis of that text. Without a text it has
 /// nothing to analyse, so the operation stays here.
 pub(crate) async fn publish_capture(
@@ -325,16 +333,27 @@ pub(crate) async fn publish_capture(
     operation: Option<OperationId>,
 ) -> Result<bool, PublishError> {
     let capture_id = submission.record().capture_id;
-    let known = capture_text::current(transaction, capture_id)
-        .await?
-        .is_some();
-    let kind = if submission.is_reuse() {
+    let own_post = own_media::lock_of_capture(transaction, capture_id).await?;
+    let known = has_text(transaction, capture_id).await?;
+    let has_fact = submission.is_reuse()
+        || match own_post {
+            Some(own_post_id) => own_post_is_published(transaction, own_post_id).await?,
+            None => false,
+        };
+    let kind = if has_fact {
         FactKind::Updated
     } else {
         FactKind::Captured
     };
     if known || kind == FactKind::Captured {
         append_fact(transaction, kind, capture_id, operation.filter(|_| known)).await?;
+        // This fact states what Meta said about an own post too, so the pass has nothing to add.
+        sqlx::query(
+            "update instagram_archive.own_posts set fact_due = false where own_post_id = $1",
+        )
+        .bind(own_post)
+        .execute(transaction)
+        .await?;
     }
     Ok(known)
 }
@@ -365,18 +384,18 @@ async fn removed_since(
 async fn revive_removed(
     transaction: &mut sqlx::PgConnection,
     request: &CaptureRequest,
-    canonical_url: &str,
+    shortcode: &str,
     acquisition_method: &str,
 ) -> Result<bool, sqlx::Error> {
     let revived: Option<Uuid> = sqlx::query_scalar(
         "update instagram_archive.captures \
          set status = 'preserved', acquisition_method = $3, client_source = $4, \
              note = $5, client_idempotency_key = $6, captured_at = $7 \
-         where user_ref = $1 and canonical_url = $2 and status = 'tombstoned' \
+         where user_ref = $1 and shortcode = $2 and status = 'tombstoned' \
          returning capture_id",
     )
     .bind(request.user_ref)
-    .bind(canonical_url)
+    .bind(shortcode)
     .bind(acquisition_method)
     .bind(request.client_source.wire_value())
     .bind(request.note.as_deref())
@@ -423,10 +442,20 @@ fn db_inconsistent() -> CaptureError {
 async fn read_capture(
     transaction: &mut sqlx::PgConnection,
     user_ref: Uuid,
-    canonical_url: &str,
+    shortcode: &str,
 ) -> Result<CaptureRecord, CaptureError> {
-    let (capture_id, acquisition_method, saved_authority, client_source, status, note, captured_at): (
+    let (
+        capture_id,
+        canonical_url,
+        acquisition_method,
+        saved_authority,
+        client_source,
+        status,
+        note,
+        captured_at,
+    ): (
         Uuid,
+        String,
         String,
         String,
         String,
@@ -434,12 +463,12 @@ async fn read_capture(
         Option<String>,
         OffsetDateTime,
     ) = sqlx::query_as(
-        "select capture_id, acquisition_method, saved_authority, client_source, status, note, \
-         captured_at from instagram_archive.captures \
-         where user_ref = $1 and canonical_url = $2 for update",
+        "select capture_id, canonical_url, acquisition_method, saved_authority, client_source, \
+         status, note, captured_at from instagram_archive.captures \
+         where user_ref = $1 and shortcode = $2 for update",
     )
     .bind(user_ref)
-    .bind(canonical_url)
+    .bind(shortcode)
     .fetch_one(transaction)
     .await
     .map_err(|error| match error {
@@ -452,7 +481,7 @@ async fn read_capture(
     }
     Ok(CaptureRecord {
         capture_id,
-        canonical_url: canonical_url.to_owned(),
+        canonical_url,
         acquisition_method,
         saved_authority,
         client_source,

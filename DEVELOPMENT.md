@@ -3,8 +3,8 @@
 > Status: Active development
 > Last reviewed: 2026-12-23
 
-Implementation plan items 1–9 are implemented. The official account lane, own-media scheduler,
-authenticated Data Export lane, and reprocessing mutation are disabled by default. The service binary
+Implementation plan items 1–9 are implemented. The authenticated Data Export lane and the reprocessing
+mutation are disabled by default. The own posts are read when an account is connected. The service binary
 has no worker for privacy deletion yet. Data Export stores the exact ZIP before processing, uses parser
 `instagram-saved-posts-json-v1`, and reports capture/export gaps without deletion inference. Only
 synthetic/redacted export and reprocessing compatibility has been verified.
@@ -70,24 +70,14 @@ invalid). Both listeners bind loopback only; the product plane trusts its caller
 `user_ref` because user authentication lives in `ratatoskr-platform`, so opening it beyond loopback
 is a deployment decision to make together with that boundary moving.
 
-Official OAuth stays off unless `RATATOSKR__OAUTH__ENABLED=true`. Enabling it requires all of:
-
-- client ID/secret, the exact HTTPS redirect URI, and Graph version `v26.0`;
-- the HTTPS Platform relay claim URL and its service bearer token;
-- `CURRENT_KEY_VERSION` plus `KEYRING`, encoded as comma-separated `version:base64-32-byte-key` entries;
-- bounded connect/request/total timeouts, response size, discovery retries, call budget, and flow TTL.
-
-All use the `RATATOSKR__OAUTH__` prefix shown by the config parser. Effective configuration and errors
-redact client secret, relay token, and key material. A separate Platform change must register the
-Instagram provider/callback and relay grant before operators enable this flag. Key retirement is an
-operator retention decision: keep every version needed to decrypt a live row; this item does not add
-a bulk re-encryption tool.
-
-Own-media traffic additionally requires `RATATOSKR__OWN_MEDIA__ENABLED=true`; the strict companion
-settings are `CADENCE_SECONDS`, `ACCOUNTS_PER_TICK`, `PAGES_PER_RUN`, and `CALL_BUDGET` under the
-same `RATATOSKR__OWN_MEDIA__` prefix. The loop consumes the immediate Tokio interval tick and starts
-only after one cadence. Tests call `run_due_once` directly and never sleep. Keep this flag off until
-the OAuth product has the reviewed permission and deployment authorization.
+A connected account needs the two keys `RATATOSKR__CREDENTIALS__KEYRING` (`version:key`, separated by
+commas, each key 32 bytes in base64, for example from `openssl rand -base64 32`) and
+`RATATOSKR__CREDENTIALS__CURRENT_KEY_VERSION`. Without them the process starts, `connect` is refused and
+no post is read. Keep each key version that still seals a token. `RATATOSKR__OWN_MEDIA__CADENCE_SECONDS`
+and `RATATOSKR__OWN_MEDIA__FACTS_PER_PASS` set the pace. `RATATOSKR__PROVIDER__BASE_URL` can point to a
+fake on a numeric loopback address and to no other host than the one of Meta. The tests use
+`test_support::fake_meta` and call the passes with a given time, so they never sleep.
+[`official-account-connection.md`](docs/specs/official-account-connection.md) describes the commands.
 
 Data Export additionally requires `RATATOSKR__DATA_EXPORT__ENABLED=true`, absolute disjoint
 `BLOB_ROOT` and `STAGING_ROOT`, and `BEARER_TOKENS=owner-uuid:opaque-token[,..]`. Every archive,
@@ -135,7 +125,7 @@ While the service cannot authenticate, connect, or obtain the fixed consumer, it
 is not ready and tries again.
 
 The same identity must be
-allowed to publish `evt.platform.operation.reported.v1` and
+allowed to publish `evt.platform.operation.reported.v1`, `evt.platform.notification.raised.v1` and
 `evt.social.source.{captured,updated,removed}.v1`; a denied publish is silent for the client, so a
 stuck outbox means: check the NATS server log for a `Publish Violation`, and `/health/ready` says so with a failing `outbox` check once the oldest unpublished row has failed three times, or has failed and is older than 300 seconds (the relay keeps retrying and the process does not exit; the check passes again after the row is delivered). An envelope larger than the broker's `max_payload` minus 1 KiB can never be delivered: its row gets `undeliverable_at`, the gauge `instagram_outbox_undeliverable` counts it, and it never affects readiness. Without a bus nothing
 publishes and outbox rows stay unpublished (they are never marked delivered). If a consumer
@@ -144,7 +134,7 @@ consumer and the JetStream relay against the isolated NATS fixture.
 
 ## Workflow
 
-1. Verify the capability exists for the connected account type and current granted scopes.
+1. Verify the capability exists for the connected account type and token.
 2. Record acquisition method and saved authority explicitly.
 3. Send no provider request for a capture; ask only the official API, about the own account.
 4. Store raw export/capture evidence before normalization and preserve unknown records.

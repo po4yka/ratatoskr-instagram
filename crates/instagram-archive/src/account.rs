@@ -1,594 +1,303 @@
-//! Official account lifecycle persistence.
+//! The connection of a professional Instagram account: connect, replace the token, refresh it, and
+//! disconnect.
 
-use sha2::{Digest as _, Sha256};
-use time::OffsetDateTime;
+mod reauthorization;
+mod refresh;
+
+use secrecy::SecretString;
+use sqlx::PgConnection;
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::Database;
-use crate::capability_reconciliation::{
-    AccountCapability, AccountObservation, AccountType, CapabilityPersistenceError,
-    PermissionStatus, StoredAccountCapability,
-};
-use crate::credentials::crypto::{CredentialKeyring, CryptoError, TokenBinding, TokenKind};
-use crate::provider::{
-    InstagramProvider, ProviderError, ProviderFailureClass, ReqwestInstagramProvider,
-};
-use crate::provider_budget::{
-    BudgetError, MetaUsage, ProviderBudget, RequestClass, UsageOutcome, UsageReservation,
-};
+use crate::credentials::crypto::{CredentialKeyring, CryptoError};
+use crate::meta::{MetaClient, MetaError, ProfessionalType};
+use crate::publishing::PublishError;
 
-/// Safe result of the optional provider-side revoke attempt.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProviderRevokeOutcome {
-    /// Provider documented and accepted the revoke.
-    Succeeded,
-    /// Provider documented the call but it failed.
-    Failed,
-    /// Selected profile documents no provider revoke operation.
-    Unsupported,
+pub use reauthorization::{NewTokenReason, require_new_token};
+pub use refresh::refresh_due_tokens;
+
+/// The longest life of a token of the App Dashboard, and so of one with an unknown age.
+const TOKEN_LIFETIME: Duration = Duration::days(60);
+
+/// Meta refreshes a token only when it is at least this old. A token from an operator can be new.
+const FIRST_REFRESH: Duration = Duration::hours(24);
+
+/// The account as an operator sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountReport {
+    /// The identity of the account in this service.
+    pub account_id: Uuid,
+    /// The user name at Instagram.
+    pub username: String,
+    /// The kind of the account.
+    pub account_type: String,
 }
 
-/// Account lifecycle persistence failure.
+/// Why an operator command changed nothing.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
-pub enum AccountLifecycleError {
-    /// Account is absent or not owned by the supplied Ratatoskr user.
-    #[error("official Instagram account is unavailable")]
-    Unavailable,
-    /// An owned lifecycle transaction failed.
-    #[error("official Instagram account lifecycle persistence failed")]
-    Database(#[source] sqlx::Error),
-    /// Selected provider profile exposes no refresh strategy.
-    #[error("official Instagram refresh is unsupported")]
-    UnsupportedRefresh,
-    /// Stored credential could not be authenticated.
-    #[error("official Instagram credential could not be opened")]
-    Crypto(#[source] CryptoError),
-    /// Provider refresh or discovery failed.
-    #[error("official Instagram provider lifecycle operation failed")]
-    Provider(#[source] ProviderError),
-    /// Provider attempt accounting failed.
-    #[error("official Instagram provider lifecycle budget failed")]
-    Budget(#[source] BudgetError),
-    /// Capability replacement failed.
-    #[error("official Instagram capability replacement failed")]
-    Capability(#[source] CapabilityPersistenceError),
+pub enum AccountError {
+    /// The user has an account already.
+    #[error("this user has a connected account; use `reconnect` to replace its token")]
+    AlreadyConnected,
+    /// The user has no account.
+    #[error("this user has no connected account; use `connect`")]
+    NotConnected,
+    /// The Instagram account belongs to another user.
+    #[error("another user has connected this Instagram account")]
+    ConnectedByAnother,
+    /// The token belongs to another Instagram account.
+    #[error("the token belongs to another Instagram account; use `disconnect` and `connect`")]
+    AnotherAccount,
+    /// The API cannot read the account.
+    #[error("the account is not a professional account; make it a business or a creator account")]
+    NotProfessional,
+    /// Meta refused the token, or did not answer.
+    #[error(transparent)]
+    Meta(#[from] MetaError),
+    /// The token could not be encrypted or read.
+    #[error(transparent)]
+    Crypto(#[from] CryptoError),
+    /// The notification could not be built.
+    #[error(transparent)]
+    Publish(#[from] PublishError),
+    /// The database refused a statement.
+    #[error("the account could not be stored")]
+    Persistence(#[from] sqlx::Error),
 }
 
-impl Database {
-    /// Checks exact internal-user ownership without exposing whether another owner has the account.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AccountLifecycleError`] when the owned query fails.
-    pub async fn official_account_owned_by(
-        &self,
-        account_id: Uuid,
-        user_ref: Uuid,
-    ) -> Result<bool, AccountLifecycleError> {
-        let owned: bool = sqlx::query_scalar(
-            "select exists(select 1 from instagram_archive.accounts
-             where account_id = $1 and user_ref = $2)",
-        )
-        .bind(account_id)
-        .bind(user_ref)
-        .fetch_one(self.pool())
-        .await
-        .map_err(AccountLifecycleError::Database)?;
-        Ok(owned)
-    }
-
-    /// Refreshes encrypted credential material and re-discovers actual provider capabilities.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AccountLifecycleError`] for ownership, unsupported strategy, provider, budget,
-    /// cryptography, or persistence failures.
-    #[allow(
-        clippy::too_many_arguments,
-        clippy::too_many_lines,
-        reason = "one lifecycle transaction boundary carries the complete owner, provider, budget, crypto, and clock policy"
-    )]
-    pub async fn refresh_official_account(
-        &self,
-        keyring: &CredentialKeyring,
-        provider: &dyn InstagramProvider,
-        account_id: Uuid,
-        user_ref: Uuid,
-        call_budget: u32,
-        discovery_retries: u32,
-        refresh_supported: bool,
-        now: OffsetDateTime,
-    ) -> Result<Vec<StoredAccountCapability>, AccountLifecycleError> {
-        if !refresh_supported {
-            return Err(AccountLifecycleError::UnsupportedRefresh);
-        }
-        let stored: Option<(Uuid, String, Vec<u8>)> = sqlx::query_as(
-            "select a.user_ref, a.connection_status, c.access_token_envelope
-             from instagram_archive.accounts a
-             join instagram_archive.credentials c using (account_id)
-             where a.account_id = $1",
-        )
-        .bind(account_id)
-        .fetch_optional(self.pool())
-        .await
-        .map_err(AccountLifecycleError::Database)?;
-        let Some((owner, connection_status, envelope)) = stored else {
-            return Err(AccountLifecycleError::Unavailable);
-        };
-        if owner != user_ref || connection_status == "revoked" {
-            return Err(AccountLifecycleError::Unavailable);
-        }
-        let access_token = keyring
-            .open(
-                TokenBinding {
-                    subject_id: account_id,
-                    kind: TokenKind::Access,
-                },
-                &envelope,
-            )
-            .map_err(AccountLifecycleError::Crypto)?;
-        let operation_id = Uuid::now_v7();
-        let mut budget =
-            ProviderBudget::new(self.clone(), operation_id, Some(account_id), call_budget);
-
-        let reservation = budget
-            .reserve(RequestClass::TokenRefresh, now)
-            .await
-            .map_err(AccountLifecycleError::Budget)?;
-        let refreshed = provider.refresh_token(&access_token).await;
-        finish_attempt(&budget, reservation, refreshed.as_ref().err(), now).await?;
-        let refreshed = match refreshed {
-            Ok(refreshed) => refreshed,
-            Err(error) if error.class == ProviderFailureClass::Authentication => {
-                self.mark_reauthorization_required(account_id, user_ref, now)
-                    .await?;
-                return Err(AccountLifecycleError::Provider(error));
-            }
-            Err(error) => return Err(AccountLifecycleError::Provider(error)),
-        };
-
-        let mut account_retries = discovery_retries;
-        let account = loop {
-            let reservation = budget
-                .reserve(RequestClass::AccountDiscovery, now)
-                .await
-                .map_err(AccountLifecycleError::Budget)?;
-            let result = provider.discover_account(&refreshed.access_token).await;
-            finish_attempt(&budget, reservation, result.as_ref().err(), now).await?;
-            match result {
-                Ok(account) => break account,
-                Err(error) if error.class == ProviderFailureClass::Authentication => {
-                    self.mark_reauthorization_required(account_id, user_ref, now)
-                        .await?;
-                    return Err(AccountLifecycleError::Provider(error));
-                }
-                Err(error)
-                    if account_retries > 0
-                        && ReqwestInstagramProvider::should_retry(
-                            RequestClass::AccountDiscovery,
-                            error.class,
-                        ) =>
-                {
-                    account_retries -= 1;
-                }
-                Err(error) => return Err(AccountLifecycleError::Provider(error)),
-            }
-        };
-
-        let mut permission_retries = discovery_retries;
-        let permissions = loop {
-            let reservation = budget
-                .reserve(RequestClass::PermissionDiscovery, now)
-                .await
-                .map_err(AccountLifecycleError::Budget)?;
-            let result = provider.discover_permissions(&refreshed.access_token).await;
-            finish_attempt(&budget, reservation, result.as_ref().err(), now).await?;
-            match result {
-                Ok(permissions) => break permissions,
-                Err(error) if error.class == ProviderFailureClass::Authentication => {
-                    self.mark_reauthorization_required(account_id, user_ref, now)
-                        .await?;
-                    return Err(AccountLifecycleError::Provider(error));
-                }
-                Err(error)
-                    if permission_retries > 0
-                        && ReqwestInstagramProvider::should_retry(
-                            RequestClass::PermissionDiscovery,
-                            error.class,
-                        ) =>
-                {
-                    permission_retries -= 1;
-                }
-                Err(error) => return Err(AccountLifecycleError::Provider(error)),
-            }
-        };
-        let provider_id: String = sqlx::query_scalar(
-            "select provider_account_id from instagram_archive.accounts where account_id = $1",
-        )
-        .bind(account_id)
-        .fetch_one(self.pool())
-        .await
-        .map_err(AccountLifecycleError::Database)?;
-        if provider_id != account.provider_account_id {
-            return Err(AccountLifecycleError::Unavailable);
-        }
-
-        let new_envelope = keyring
-            .seal(
-                TokenBinding {
-                    subject_id: account_id,
-                    kind: TokenKind::Access,
-                },
-                &refreshed.access_token,
-            )
-            .map_err(AccountLifecycleError::Crypto)?;
-        let key_version = i32::try_from(keyring.current_version())
-            .map_err(|_| AccountLifecycleError::Unavailable)?;
-        let expires_at = refreshed
-            .expires_in_seconds
-            .and_then(|seconds| i64::try_from(seconds).ok())
-            .map(|seconds| now + time::Duration::seconds(seconds));
-        let granted_permissions = permissions
-            .statuses
-            .iter()
-            .filter(|(_, status)| **status == PermissionStatus::Granted)
-            .map(|(permission, _)| permission.clone())
-            .collect::<Vec<_>>();
-        let mut transaction = self
-            .pool()
-            .begin()
-            .await
-            .map_err(AccountLifecycleError::Database)?;
-        let current_status: Option<String> = sqlx::query_scalar(
-            "select connection_status from instagram_archive.accounts
-             where account_id = $1 and user_ref = $2 for update",
-        )
-        .bind(account_id)
-        .bind(user_ref)
-        .fetch_optional(&mut *transaction)
-        .await
-        .map_err(AccountLifecycleError::Database)?;
-        if current_status.as_deref() != Some("connected") {
-            return Err(AccountLifecycleError::Unavailable);
-        }
-        let raw_record_id =
-            insert_permission_evidence(&mut transaction, &permissions.statuses, now).await?;
-        sqlx::query(
-            "update instagram_archive.credentials
-             set access_token_envelope = $2, refresh_token_envelope = null, key_version = $3,
-                 granted_permissions = $4, expires_at = $5, rotated_at = $6
-             where account_id = $1",
-        )
-        .bind(account_id)
-        .bind(new_envelope)
-        .bind(key_version)
-        .bind(&granted_permissions)
-        .bind(expires_at)
-        .bind(now)
-        .execute(&mut *transaction)
-        .await
-        .map_err(AccountLifecycleError::Database)?;
-        sqlx::query(
-            "update instagram_archive.accounts
-             set username = $2, account_type = $3, connection_status = 'connected',
-                 scopes = $4, updated_at = $5
-             where account_id = $1 and user_ref = $6",
-        )
-        .bind(account_id)
-        .bind(&account.username)
-        .bind(account_type_wire(account.account_type))
-        .bind(&granted_permissions)
-        .bind(now)
-        .bind(user_ref)
-        .execute(&mut *transaction)
-        .await
-        .map_err(AccountLifecycleError::Database)?;
-        sqlx::query(
-            "insert into instagram_archive.account_credential_audit
-             (audit_id, account_id, change_kind, outcome, detail, occurred_at)
-             values ($1, $2, 'refreshed', 'succeeded', '{}', $3)",
-        )
-        .bind(Uuid::now_v7())
-        .bind(account_id)
-        .bind(now)
-        .execute(&mut *transaction)
-        .await
-        .map_err(AccountLifecycleError::Database)?;
-        self.reconcile_account_capabilities_in_transaction(
-            &mut transaction,
-            account_id,
-            &AccountObservation {
-                provider_account_id: account.provider_account_id,
-                account_type: account.account_type,
-                permissions: permissions.statuses,
-                external_write_consent: false,
-                observed_at: now,
-                raw_record_id,
-            },
-        )
-        .await
-        .map_err(AccountLifecycleError::Capability)?;
-        transaction
-            .commit()
-            .await
-            .map_err(AccountLifecycleError::Database)?;
-        self.load_account_capabilities(account_id)
-            .await
-            .map_err(AccountLifecycleError::Capability)
-    }
-
-    async fn mark_reauthorization_required(
-        &self,
-        account_id: Uuid,
-        user_ref: Uuid,
-        now: OffsetDateTime,
-    ) -> Result<(), AccountLifecycleError> {
-        let mut transaction = self
-            .pool()
-            .begin()
-            .await
-            .map_err(AccountLifecycleError::Database)?;
-        sqlx::query("delete from instagram_archive.credentials where account_id = $1")
-            .bind(account_id)
-            .execute(&mut *transaction)
-            .await
-            .map_err(AccountLifecycleError::Database)?;
-        sqlx::query("delete from instagram_archive.account_capabilities where account_id = $1")
-            .bind(account_id)
-            .execute(&mut *transaction)
-            .await
-            .map_err(AccountLifecycleError::Database)?;
-        let generation_id = Uuid::now_v7();
-        for capability in AccountCapability::ALL {
-            sqlx::query(
-                "insert into instagram_archive.account_capabilities
-                 (account_id, generation_id, capability, capability_state, reason, observed_at)
-                 values ($1, $2, $3, 'unavailable', 'reauthorization_required', $4)",
-            )
-            .bind(account_id)
-            .bind(generation_id)
-            .bind(capability.wire_value())
-            .bind(now)
-            .execute(&mut *transaction)
-            .await
-            .map_err(AccountLifecycleError::Database)?;
-        }
-        let updated = sqlx::query(
-            "update instagram_archive.accounts
-             set connection_status = 'reauthorization_required', scopes = '{}', updated_at = $3
-             where account_id = $1 and user_ref = $2",
-        )
-        .bind(account_id)
-        .bind(user_ref)
-        .bind(now)
-        .execute(&mut *transaction)
-        .await
-        .map_err(AccountLifecycleError::Database)?;
-        if updated.rows_affected() != 1 {
-            return Err(AccountLifecycleError::Unavailable);
-        }
-        sqlx::query(
-            "insert into instagram_archive.account_credential_audit
-             (audit_id, account_id, change_kind, outcome, detail, occurred_at)
-             values ($1, $2, 'reauthorization_required', 'authentication_failed', '{}', $3)",
-        )
-        .bind(Uuid::now_v7())
-        .bind(account_id)
-        .bind(now)
-        .execute(&mut *transaction)
-        .await
-        .map_err(AccountLifecycleError::Database)?;
-        transaction
-            .commit()
-            .await
-            .map_err(AccountLifecycleError::Database)
-    }
-
-    /// Scrubs every locally recoverable secret and marks the account revoked.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AccountLifecycleError`] when ownership fails or the transaction cannot commit.
-    pub async fn scrub_revoked_account(
-        &self,
-        account_id: Uuid,
-        user_ref: Uuid,
-        provider_outcome: ProviderRevokeOutcome,
-        now: OffsetDateTime,
-    ) -> Result<(), AccountLifecycleError> {
-        let mut transaction = self
-            .pool()
-            .begin()
-            .await
-            .map_err(AccountLifecycleError::Database)?;
-        let account: Option<(Uuid, String)> = sqlx::query_as(
-            "select user_ref, connection_status from instagram_archive.accounts
-             where account_id = $1 for update",
-        )
-        .bind(account_id)
-        .fetch_optional(&mut *transaction)
-        .await
-        .map_err(AccountLifecycleError::Database)?;
-        let Some((stored_owner, connection_status)) = account else {
-            return Err(AccountLifecycleError::Unavailable);
-        };
-        if stored_owner != user_ref {
-            return Err(AccountLifecycleError::Unavailable);
-        }
-        if connection_status == "revoked" {
-            return Ok(());
-        }
-        sqlx::query("delete from instagram_archive.credentials where account_id = $1")
-            .bind(account_id)
-            .execute(&mut *transaction)
-            .await
-            .map_err(AccountLifecycleError::Database)?;
-        sqlx::query("delete from instagram_archive.oauth_flows where user_ref = $1")
-            .bind(user_ref)
-            .execute(&mut *transaction)
-            .await
-            .map_err(AccountLifecycleError::Database)?;
-        sqlx::query("delete from instagram_archive.account_capabilities where account_id = $1")
-            .bind(account_id)
-            .execute(&mut *transaction)
-            .await
-            .map_err(AccountLifecycleError::Database)?;
-        let generation_id = Uuid::now_v7();
-        for capability in AccountCapability::ALL {
-            sqlx::query(
-                "insert into instagram_archive.account_capabilities
-                 (account_id, generation_id, capability, capability_state, reason, observed_at)
-                 values ($1, $2, $3, 'unavailable', 'revoked', $4)",
-            )
-            .bind(account_id)
-            .bind(generation_id)
-            .bind(capability.wire_value())
-            .bind(now)
-            .execute(&mut *transaction)
-            .await
-            .map_err(AccountLifecycleError::Database)?;
-        }
-        sqlx::query(
-            "update instagram_archive.accounts
-             set connection_status = 'revoked', scopes = '{}', updated_at = $3
-             where account_id = $1 and user_ref = $2",
-        )
-        .bind(account_id)
-        .bind(user_ref)
-        .bind(now)
-        .execute(&mut *transaction)
-        .await
-        .map_err(AccountLifecycleError::Database)?;
-        let outcome = match provider_outcome {
-            ProviderRevokeOutcome::Succeeded => "succeeded",
-            ProviderRevokeOutcome::Failed => "provider_failed",
-            ProviderRevokeOutcome::Unsupported => "provider_unsupported",
-        };
-        let detail = serde_json::json!({ "provider_revoke": outcome });
-        sqlx::query(
-            "insert into instagram_archive.account_credential_audit
-             (audit_id, account_id, change_kind, outcome, detail, occurred_at)
-             values ($1, $2, 'revoked', $3, $4, $5)",
-        )
-        .bind(Uuid::now_v7())
-        .bind(account_id)
-        .bind(outcome)
-        .bind(detail)
-        .bind(now)
-        .execute(&mut *transaction)
-        .await
-        .map_err(AccountLifecycleError::Database)?;
-        transaction
-            .commit()
-            .await
-            .map_err(AccountLifecycleError::Database)?;
-        Ok(())
-    }
-
-    /// Scrubs accounts stranded in `revoking` during startup.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AccountLifecycleError`] when the sweep cannot complete.
-    pub async fn scrub_stranded_revocations(
-        &self,
-        now: OffsetDateTime,
-    ) -> Result<u64, AccountLifecycleError> {
-        let accounts: Vec<(Uuid, Uuid)> = sqlx::query_as(
-            "select account_id, user_ref from instagram_archive.accounts
-             where connection_status = 'revoking' order by account_id",
-        )
-        .fetch_all(self.pool())
-        .await
-        .map_err(AccountLifecycleError::Database)?;
-        let count =
-            u64::try_from(accounts.len()).map_err(|_| AccountLifecycleError::Unavailable)?;
-        for (account_id, user_ref) in accounts {
-            self.scrub_revoked_account(account_id, user_ref, ProviderRevokeOutcome::Failed, now)
-                .await?;
-        }
-        Ok(count)
-    }
+/// Who a token belongs to, after the checks that every new token has to pass.
+struct Verified {
+    provider_account_id: String,
+    username: String,
+    account_type: ProfessionalType,
 }
 
-async fn finish_attempt(
-    budget: &ProviderBudget,
-    reservation: UsageReservation,
-    error: Option<&ProviderError>,
+/// Connects the account of `token` for `user_ref`. Stores nothing when Meta does not confirm it.
+///
+/// # Errors
+///
+/// Returns [`AccountError`].
+pub async fn connect(
+    database: &Database,
+    meta: &MetaClient,
+    keyring: &CredentialKeyring,
+    user_ref: Uuid,
+    token: &SecretString,
     now: OffsetDateTime,
-) -> Result<(), AccountLifecycleError> {
-    let outcome = error.map_or(UsageOutcome::Succeeded, |error| match error.class {
-        ProviderFailureClass::Authentication => UsageOutcome::Authentication,
-        ProviderFailureClass::Validation => UsageOutcome::Validation,
-        ProviderFailureClass::RateLimited => UsageOutcome::RateLimited,
-        ProviderFailureClass::Server => UsageOutcome::Server,
-        ProviderFailureClass::Network => UsageOutcome::Network,
-        ProviderFailureClass::ResponseRefused => UsageOutcome::ResponseRefused,
-        ProviderFailureClass::Unsupported => UsageOutcome::ProviderUnsupported,
-    });
-    budget
-        .complete(
-            reservation,
-            outcome,
-            error.and_then(|error| error.http_status),
-            MetaUsage::default(),
-            now,
-        )
-        .await
-        .map_err(AccountLifecycleError::Budget)
-}
-
-async fn insert_permission_evidence(
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    permissions: &std::collections::BTreeMap<String, PermissionStatus>,
-    now: OffsetDateTime,
-) -> Result<Uuid, AccountLifecycleError> {
-    let body = serde_json::to_vec(&serde_json::json!({
-        "data": permissions.iter().map(|(permission, status)| {
-            serde_json::json!({
-                "permission": permission,
-                "status": permission_status_wire(*status),
-            })
-        }).collect::<Vec<_>>()
-    }))
-    .map_err(|_| AccountLifecycleError::Unavailable)?;
-    let digest = Sha256::digest(&body);
-    let blob_ref = crate::hex_encode(&digest);
-    let byte_size = i64::try_from(body.len()).map_err(|_| AccountLifecycleError::Unavailable)?;
-    let raw_record_id = Uuid::now_v7();
-    sqlx::query(
-        "insert into instagram_archive.raw_records
-         (raw_record_id, record_kind, blob_ref, content_hash, byte_size, body, observed_at)
-         values ($1, 'api_response', $2, $3, $4, $5, $6)",
+) -> Result<AccountReport, AccountError> {
+    if active_account(database, user_ref).await?.is_some() {
+        return Err(AccountError::AlreadyConnected);
+    }
+    let verified = verify(meta, token).await?;
+    let mut transaction = database.pool().begin().await?;
+    // The same account can come back after a disconnect. Its posts are still here, and one complete
+    // walk brings them up to date.
+    let account_id: Option<Uuid> = sqlx::query_scalar(
+        "insert into instagram_archive.accounts \
+         (account_id, user_ref, provider_account_id, username, account_type, connection_status, \
+          connected_at, updated_at, sync_due_at) \
+         values ($1, $2, $3, $4, $5, 'connected', $6, $6, $6) \
+         on conflict on constraint accounts_user_provider_account_key do update \
+         set username = excluded.username, account_type = excluded.account_type, \
+             connection_status = 'connected', connected_at = excluded.connected_at, \
+             updated_at = excluded.updated_at, sync_due_at = excluded.sync_due_at, \
+             posts_complete_until = null \
+         where accounts.connection_status = 'disconnected' \
+         returning account_id",
     )
-    .bind(raw_record_id)
-    .bind(blob_ref)
-    .bind(digest.to_vec())
-    .bind(byte_size)
-    .bind(body)
+    .bind(Uuid::now_v7())
+    .bind(user_ref)
+    .bind(&verified.provider_account_id)
+    .bind(&verified.username)
+    .bind(verified.account_type.as_str())
     .bind(now)
-    .execute(&mut **transaction)
+    .fetch_optional(&mut *transaction)
     .await
-    .map_err(AccountLifecycleError::Database)?;
-    Ok(raw_record_id)
+    .map_err(taken)?;
+    let account_id = account_id.ok_or(AccountError::AlreadyConnected)?;
+    store_operator_token(&mut transaction, keyring, account_id, token, now).await?;
+    record_change(&mut transaction, account_id, "connected", None, now).await?;
+    transaction.commit().await?;
+    Ok(report(account_id, verified))
 }
 
-const fn account_type_wire(account_type: AccountType) -> &'static str {
-    match account_type {
-        AccountType::Business => "business",
-        AccountType::Creator => "creator",
-        AccountType::Personal => "personal",
-        AccountType::Unknown => "unknown",
+/// Replaces the token of the account of `user_ref`, whatever state the old one is in.
+///
+/// # Errors
+///
+/// Returns [`AccountError`].
+pub async fn reconnect(
+    database: &Database,
+    meta: &MetaClient,
+    keyring: &CredentialKeyring,
+    user_ref: Uuid,
+    token: &SecretString,
+    now: OffsetDateTime,
+) -> Result<AccountReport, AccountError> {
+    let (account_id, provider_account_id) = active_account(database, user_ref)
+        .await?
+        .ok_or(AccountError::NotConnected)?;
+    let verified = verify(meta, token).await?;
+    if verified.provider_account_id != provider_account_id {
+        return Err(AccountError::AnotherAccount);
+    }
+    let mut transaction = database.pool().begin().await?;
+    let changed = sqlx::query(
+        "update instagram_archive.accounts \
+         set username = $2, account_type = $3, connection_status = 'connected', updated_at = $4, \
+             sync_due_at = $4, posts_complete_until = null \
+         where account_id = $1 and connection_status <> 'disconnected'",
+    )
+    .bind(account_id)
+    .bind(&verified.username)
+    .bind(verified.account_type.as_str())
+    .bind(now)
+    .execute(&mut *transaction)
+    .await?;
+    if changed.rows_affected() == 0 {
+        return Err(AccountError::NotConnected);
+    }
+    store_operator_token(&mut transaction, keyring, account_id, token, now).await?;
+    record_change(&mut transaction, account_id, "replaced", None, now).await?;
+    transaction.commit().await?;
+    Ok(report(account_id, verified))
+}
+
+/// Deletes the token of the account of `user_ref`. Its posts stay.
+///
+/// # Errors
+///
+/// Returns [`AccountError`].
+pub async fn disconnect(
+    database: &Database,
+    user_ref: Uuid,
+    now: OffsetDateTime,
+) -> Result<AccountReport, AccountError> {
+    let mut transaction = database.pool().begin().await?;
+    let disconnected: Option<(Uuid, String, String)> = sqlx::query_as(
+        "update instagram_archive.accounts \
+         set connection_status = 'disconnected', updated_at = $2 \
+         where user_ref = $1 and connection_status <> 'disconnected' \
+         returning account_id, username, account_type",
+    )
+    .bind(user_ref)
+    .bind(now)
+    .fetch_optional(&mut *transaction)
+    .await?;
+    let (account_id, username, account_type) = disconnected.ok_or(AccountError::NotConnected)?;
+    sqlx::query("delete from instagram_archive.credentials where account_id = $1")
+        .bind(account_id)
+        .execute(&mut *transaction)
+        .await?;
+    record_change(&mut transaction, account_id, "disconnected", None, now).await?;
+    transaction.commit().await?;
+    Ok(AccountReport {
+        account_id,
+        username,
+        account_type,
+    })
+}
+
+/// Asks Meta whose token it is, and reads one post to prove the media permission. The API with
+/// Instagram Login documents no request that lists the permissions of a token.
+async fn verify(meta: &MetaClient, token: &SecretString) -> Result<Verified, AccountError> {
+    let profile = meta.profile(token).await?;
+    let account_type = profile.account_type.ok_or(AccountError::NotProfessional)?;
+    meta.posts(token, &profile.provider_account_id, 1, None)
+        .await?;
+    Ok(Verified {
+        provider_account_id: profile.provider_account_id,
+        username: profile.username,
+        account_type,
+    })
+}
+
+/// The account that `user_ref` has not disconnected, with its identity at Meta.
+async fn active_account(
+    database: &Database,
+    user_ref: Uuid,
+) -> Result<Option<(Uuid, String)>, sqlx::Error> {
+    sqlx::query_as(
+        "select account_id, provider_account_id from instagram_archive.accounts \
+         where user_ref = $1 and connection_status <> 'disconnected'",
+    )
+    .bind(user_ref)
+    .fetch_optional(database.pool())
+    .await
+}
+
+/// Reads which of the two unique indexes refused the account.
+fn taken(error: sqlx::Error) -> AccountError {
+    let constraint = error
+        .as_database_error()
+        .and_then(sqlx::error::DatabaseError::constraint);
+    match constraint {
+        Some("accounts_one_active_per_user") => AccountError::AlreadyConnected,
+        Some("accounts_one_active_per_provider_account") => AccountError::ConnectedByAnother,
+        _ => AccountError::Persistence(error),
     }
 }
 
-const fn permission_status_wire(status: PermissionStatus) -> &'static str {
-    match status {
-        PermissionStatus::Granted => "granted",
-        PermissionStatus::Declined => "declined",
-        PermissionStatus::Expired => "expired",
-        PermissionStatus::Absent => "absent",
-        PermissionStatus::Unknown => "unknown",
+/// Stores a token whose age nobody states. It ends after 60 days at the latest, and it can be too
+/// young for a refresh for one more day.
+async fn store_operator_token(
+    transaction: &mut PgConnection,
+    keyring: &CredentialKeyring,
+    account_id: Uuid,
+    token: &SecretString,
+    now: OffsetDateTime,
+) -> Result<(), AccountError> {
+    sqlx::query(
+        "insert into instagram_archive.credentials \
+         (account_id, credential_id, access_token_envelope, key_version, expires_at, \
+          refresh_due_at, stored_at) \
+         values ($1, $2, $3, $4, $5, $6, $7) \
+         on conflict (account_id) do update \
+         set credential_id = excluded.credential_id, \
+             access_token_envelope = excluded.access_token_envelope, \
+             key_version = excluded.key_version, expires_at = excluded.expires_at, \
+             refresh_due_at = excluded.refresh_due_at, stored_at = excluded.stored_at",
+    )
+    .bind(account_id)
+    .bind(Uuid::now_v7())
+    .bind(keyring.seal(account_id, token)?)
+    .bind(i64::from(keyring.current_version()))
+    .bind(now + TOKEN_LIFETIME)
+    .bind(now + FIRST_REFRESH)
+    .bind(now)
+    .execute(transaction)
+    .await?;
+    Ok(())
+}
+
+/// Writes one row of the content-free history of the connection.
+async fn record_change(
+    transaction: &mut PgConnection,
+    account_id: Uuid,
+    change_kind: &'static str,
+    reason: Option<&'static str>,
+    now: OffsetDateTime,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "insert into instagram_archive.account_credential_audit \
+         (audit_id, account_id, change_kind, reason, occurred_at) values ($1, $2, $3, $4, $5)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(account_id)
+    .bind(change_kind)
+    .bind(reason)
+    .bind(now)
+    .execute(transaction)
+    .await?;
+    Ok(())
+}
+
+fn report(account_id: Uuid, verified: Verified) -> AccountReport {
+    AccountReport {
+        account_id,
+        username: verified.username,
+        account_type: verified.account_type.as_str().to_owned(),
     }
 }

@@ -2,7 +2,7 @@
 
 How the service accepts an explicit capture of one Instagram permalink, with or without the text of the post: as a command from the broker, which is the one way in. Platform and the clients behind it see the operation reports.
 
-A capture sends no request to Instagram or Meta. The service knows of a captured post only its link and the text that the browser extension sent.
+A capture sends no request to Instagram or Meta. The service knows of a captured post only its link and the text that the browser extension sent, and for a post of the connected account what its passes read.
 
 ## Canonical permalink
 
@@ -24,9 +24,9 @@ A URL that is not such a permalink is refused with one reason, and it creates no
 
 ## Identity
 
-- A capture is the pair `(user_ref, canonical_url)`.
-- A second submission of the same pair returns the existing capture with its id, its captured time and its note. A different captured time, note, client source or idempotency key does not change it. A text is added to it, see below.
-- A different user or a different canonical URL is a different capture.
+- A capture is the owner and the shortcode of the permalink. `/p/X/` and `/reel/X/` are one capture, which keeps the permalink that came first.
+- A second submission of the same post returns the existing capture with its id, its captured time and its note. A different captured time, note, client source or idempotency key does not change it. A text is added to it, see below.
+- A different user or a different shortcode is a different capture.
 - Two equal submissions at the same time both succeed and leave one capture.
 
 ## What a capture records
@@ -55,6 +55,12 @@ A URL that is not such a permalink is refused with one reason, and it creates no
 - `captured_at` is the clock of the browser. A clock that is ahead keeps its text current until that time passes or a newer capture passes it.
 - A capture without a text never removes a known text. A saved link gets its text when the owner captures the post with the extension.
 - No log line, metric or error message holds a text.
+
+## A capture of an own post
+
+- When the post is one of the connected account ([own-media-sync.md](own-media-sync.md)), the caption that Meta states is the known text of the table below. The text of the extension is stored, and does not replace it.
+- An own post that has a fact already gets an `updated` fact where the table names a `captured` one.
+- A removal of the capture removes the own post too, and a later pass does not bring it back.
 
 ## Capture command
 

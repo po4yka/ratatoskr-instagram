@@ -1,47 +1,54 @@
-# Own-media sync
+# Own posts
 
-How the service reads the media catalogue of a connected account through the official API. The product does not offer it: the scheduler is disabled by default and needs the OAuth lane. The results reach Knowledge as source facts.
+How the service reads the posts of a connected account from the official API and publishes them. It runs in the shipped configuration when an account is connected, and does nothing without one. [official-account-connection.md](official-account-connection.md) says how an account is connected.
 
-## Before any request
+## A pass
 
-- A run checks the connection state and the current `own_media_read` capability before it opens the credential or asks for media.
-- If the capability is not available, the run ends as `capability_noop`. It records the observed reason and the capability generation, makes no provider request, and changes neither the watermark nor the visible media.
-- An older generation that was available does not count. If the capability is no longer available, an open run is closed as `failed` with the reason `capability_changed`. If it is available in a newer generation, a pass refuses the open run and leaves it open.
+- Each connected account has one pass an hour (`RATATOSKR__OWN_MEDIA__CADENCE_SECONDS`, 300 to 86400, default 3600). The first one starts within a minute after the connection.
+- A pass reads `GET https://graph.instagram.com/v27.0/<account>/media` with the fields `id`, `caption`, `media_type`, `media_product_type`, `permalink` and `timestamp`, 50 posts for each page, the newest first.
+- Meta gives at most the 10,000 newest posts of an account, and no stories.
+- The pass follows the cursor `after` while the answer has a `next`. It ends at a page whose last post is not newer than the last complete walk. A pinned old post at the top does not end it.
+- Each page is stored in its own transaction. Meta asks that nobody stores a cursor, so an interrupted walk starts again at the newest post, and storing a post twice changes nothing.
+- A walk ends after 400 pages.
+- `connect` and `reconnect` forget the last complete walk, so the next pass reads every post again.
+- An unchanged account costs one request an hour. Its 10,000 posts cost 200. Meta limits the calls of an app and account in 24 hours to 4,800 times the impressions of the account.
 
-## Schedule and progress
+## What is stored
 
-- A pass runs every 3600 seconds by default and takes at most 8 accounts. The first pass starts one interval after the service starts.
-- One account has at most one open run.
-- Each page request takes one unit of the run's call budget first. After each accepted page, the staged items and the continuation cursor commit together.
-- A run stops at 8 pages in one pass or 8 calls in total by default, and becomes `retryable`. A network failure, a rate limit and a server error do the same.
-- A later pass continues the same run from its cursor. It never starts a second one beside it.
-- Without budget there is no request. The last cursor stays, and no authority or watermark moves. The budget belongs to the run, so a later pass does not refill it.
-- Any other provider failure ends the run as `failed`.
+- `own_posts` has one row for each post with its permalink, type, caption, time of publication and the exact JSON that Meta gave about it, with the members that the service does not read.
+- A type that the service does not know is `unknown`.
+- A post without a usable identity, permalink, time or caption is counted in `instagram_own_posts_unreadable_total` and passed over. It does not stop the others.
+- The service downloads no media and stores no media URL.
+- A post that an answer does not name is not a deleted post. No pass removes one.
+- An edited caption is found only while the post is on a page that a pass reads, which is the newest 50 posts. `reconnect` finds every edit.
 
-## Watermark
+## One post, one source
 
-- The provider returns the newest media first.
-- The first run of an account is complete at the end of the collection. A later run is complete when it reaches the media id of the stored watermark.
-- Only a complete run moves the watermark, to the first media id that it saw. A failure, a cancelled run, an invalid answer, a changed capability or a run that stopped early keeps the old one.
+- The identity of a source is the owner and the shortcode of the permalink. So `/p/X/`, `/reel/X/` and the own post X are one source, one entry of the list and one `social_source_id`.
+- An own post that the owner captured before keeps its capture. An own post that they capture later gets one.
+- The caption that Meta states is the text of the source, also when the browser extension sent another one. The provider's own answer about an own post is the better evidence. The captured texts stay with the capture.
+- A fact with the answer of Meta carries `official_api` and `authoritative_platform_state`, also when a capture exists. The authority covers the post, and says nothing about the native Saved list.
+- When Meta states no caption and the owner captured a text, that text stays, with `browser_extension` and `explicit_user_capture`.
+- A post that the owner removed from Ratatoskr does not come back with a pass. A new capture brings it back. The text of Meta returns with the next pass that reads the post.
 
-## Visible media
+## Publishing
 
-- A run stages a full candidate next to the visible generation. It starts as a copy of the visible items, and the run replaces or adds only the media it saw.
-- Media that a run did not see stays. Absence never means deletion.
-- The final transaction applies the metadata and moves the authority pointer together. A reader sees the complete old generation or the complete new one, never a mix.
-- That transaction first checks the owner, the connection and the capability generation again.
+- Knowledge analyses every published text for money, so a pass publishes at most 20 facts for an account (`RATATOSKR__OWN_MEDIA__FACTS_PER_PASS`, 1 to 500, default 20), the newest posts first. With the defaults that is 480 a day: 1,000 posts take about 2 days and 10,000 about 21.
+- The limit covers each fact of a pass: a first one, and an update after Meta stated another caption or permalink.
+- A post is in the list of [read-routes.md](read-routes.md) as soon as it is stored, before its fact.
+- An own post that already has a fact, also from its capture, gets `social.source.updated.v1`. Any other gets `social.source.captured.v1`.
+- A capture of an own post publishes at once and does not wait for a pass, because the user waits for its analysis.
+- What is stored is published also when Meta does not answer now. An account that needs a new token publishes nothing until it has one, and a disconnected one publishes nothing.
+- A post that breaks the contract is logged and not tried again until it changes.
 
-## Evidence
+## When Meta does not answer
 
-- A page is validated strictly and against a byte limit, 256 KiB by default. A page over the limit or with an unknown shape is refused before staging.
-- Each accepted raw page is kept as content-addressed evidence, and the metadata links to it.
-- A provider media URL is an expiring observation. It is never a `BlobRef`, because no bytes were stored.
-- A published fact is `partial` and has the warning `social.source.media_not_archived`. An item whose content did not change is not published again.
+- A rate limit, a failed connection, a fault at Meta or an unknown answer ends the walk. The next pass tries again. The pages that are stored stay.
+- A refused token or a missing permission stops the account, see [official-account-connection.md](official-account-connection.md).
+- A connection has 3 seconds and a request 20. An answer has at most 4 MiB. The client follows no redirect.
 
-## Scope
+## Metrics
 
-- A request addresses only the media edge of the connected account and asks only for reviewed fields that are not ephemeral.
-- Stories and other ephemeral content are absent. Adding them needs a change of the capability model.
-- An item that names another owner fails the whole page. It is not staged and not published.
+`instagram_token_refreshes_total{outcome}`, `instagram_own_media_passes_total{outcome}`, `instagram_own_posts_unreadable_total`, `instagram_own_posts_published_total` and the gauge `instagram_own_posts_waiting`, which counts the posts whose fact is due. No label holds a name, a caption or a URL.
 
-Tests: `crates/instagram-archive/tests/own_media_sync.rs`, `crates/instagram-archive/tests/provider.rs`.
+Tests: `crates/instagram-archive/tests/connected.rs`, `crates/instagram-archive/tests/meta.rs`, `services/instagram-archive/tests/account_commands.rs`, with a local fake of Meta.

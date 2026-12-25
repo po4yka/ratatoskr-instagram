@@ -35,76 +35,80 @@ comment on schema instagram_archive is
 -- accounts
 -- ---------------------------------------------------------------------------------------------
 --
--- A connected Instagram account of a supported type. One row per provider account; the provider
--- identity is stable while usernames are mutable display data.
+-- A professional Instagram account that an operator connected with a token of the App Dashboard.
+-- provider_account_id is the stable identity; the user name is display data that can change. A
+-- disconnected account keeps its row and its posts, and holds no token.
 
 create table instagram_archive.accounts (
-    account_id          uuid        primary key,
-    user_ref            uuid        not null,
-    provider_account_id text        not null,
-    username            text        not null,
-    account_type        text        not null,
-    connection_status   text        not null,
-    scopes              text[]      not null default '{}',
-    connected_at        timestamptz not null,
-    updated_at          timestamptz not null default now(),
-    constraint accounts_provider_account_id_key unique (provider_account_id),
+    account_id           uuid        primary key,
+    user_ref             uuid        not null,
+    provider_account_id  text        not null,
+    username             text        not null,
+    account_type         text        not null,
+    connection_status    text        not null,
+    connected_at         timestamptz not null,
+    updated_at           timestamptz not null,
+    sync_due_at          timestamptz not null,
+    posts_complete_until timestamptz,
+    constraint accounts_user_provider_account_key unique (user_ref, provider_account_id),
     constraint accounts_account_type_check
-        check (account_type in ('business', 'creator', 'personal', 'unknown')),
+        check (account_type in ('business', 'creator')),
     constraint accounts_connection_status_check
-        check (connection_status in ('connected', 'reauthorization_required', 'revoking', 'revoked'))
+        check (connection_status in ('connected', 'reauthorization_required', 'disconnected'))
 );
 
 comment on table instagram_archive.accounts is
     'Connected Instagram accounts. user_ref names the Ratatoskr owner and crosses no schema.';
+comment on column instagram_archive.accounts.posts_complete_until is
+    'The publication time of the newest post when a pass last read every post before it. Null until '
+    'the first complete pass.';
+
+-- One user has one account at a time, and one account has one user at a time.
+create unique index accounts_one_active_per_user
+    on instagram_archive.accounts (user_ref) where connection_status <> 'disconnected';
+create unique index accounts_one_active_per_provider_account
+    on instagram_archive.accounts (provider_account_id) where connection_status <> 'disconnected';
 
 -- ---------------------------------------------------------------------------------------------
 -- credentials
 -- ---------------------------------------------------------------------------------------------
 --
--- Provider token material, encrypted inside this bounded context. No column holds plaintext.
+-- The token of an account, encrypted inside this bounded context. No column holds plaintext. Each
+-- stored token has a new credential_id, so work that used an older token can see that it is gone.
 
 create table instagram_archive.credentials (
-    credential_id          uuid        primary key,
-    account_id             uuid        not null,
-    access_token_envelope  bytea       not null,
-    refresh_token_envelope bytea,
-    key_version            integer     not null,
-    granted_permissions    text[]      not null default '{}',
-    expires_at             timestamptz,
-    rotated_at             timestamptz,
-    created_at             timestamptz not null default now(),
-    constraint credentials_account_id_key unique (account_id),
+    account_id            uuid        primary key,
+    credential_id         uuid        not null,
+    access_token_envelope bytea       not null,
+    key_version           integer     not null,
+    expires_at            timestamptz not null,
+    refresh_due_at        timestamptz not null,
+    stored_at             timestamptz not null,
     constraint credentials_account_id_fkey foreign key (account_id)
         references instagram_archive.accounts (account_id)
 );
 
 comment on table instagram_archive.credentials is
-    'Encrypted OAuth token material for one account. Ciphertext only, versioned for rotation.';
+    'Encrypted token material for one account. Ciphertext only, versioned for rotation.';
+comment on column instagram_archive.credentials.expires_at is
+    'When the token ends at the latest. Meta states the lifetime only when it refreshes a token, so '
+    'a token from an operator counts as if it were new.';
 
--- A pending, owner-bound OAuth transaction. Raw state and authorization codes never reach rows.
-create table instagram_archive.oauth_flows (
-    flow_id                uuid        primary key,
-    user_ref               uuid        not null,
-    account_id             uuid,
-    state_hash             bytea       not null,
-    redirect_uri_hash      bytea       not null,
-    pkce_verifier_envelope bytea,
-    key_version            integer,
-    expires_at             timestamptz not null,
-    consumed_at            timestamptz,
-    created_at             timestamptz not null default now(),
-    constraint oauth_flows_state_hash_key unique (state_hash),
-    constraint oauth_flows_account_id_fkey foreign key (account_id)
+-- What happened to the connection of an account. It holds no content and no token.
+create table instagram_archive.account_credential_audit (
+    audit_id    uuid        primary key,
+    account_id  uuid        not null,
+    change_kind text        not null,
+    reason      text,
+    occurred_at timestamptz not null,
+    constraint account_credential_audit_account_id_fkey foreign key (account_id)
         references instagram_archive.accounts (account_id),
-    constraint oauth_flows_pkce_key_pair_check check (
-        (pkce_verifier_envelope is null and key_version is null)
-        or (pkce_verifier_envelope is not null and key_version is not null)
-    )
+    constraint account_credential_audit_change_kind_check check (change_kind in
+        ('connected', 'replaced', 'refreshed', 'reauthorization_required', 'disconnected')),
+    constraint account_credential_audit_reason_check check (
+        (change_kind = 'reauthorization_required') = (reason is not null)
+        and reason in ('token_refused', 'permission_missing', 'not_professional', 'token_expired'))
 );
-
-comment on table instagram_archive.oauth_flows is
-    'Single-use owner-bound OAuth state hashes and optional encrypted PKCE verifiers.';
 
 -- ---------------------------------------------------------------------------------------------
 -- raw_records
@@ -131,102 +135,6 @@ comment on table instagram_archive.raw_records is
     'Content-addressed raw evidence. blob_ref is the lowercase hex SHA-256 of body — the '
     'BlobStore key once bodies move out of rows. Small payloads ride inline in body until '
     'that store exists; normalization reads the bytes, never a reconstruction.';
-
--- One complete permission-discovery generation. Missing permissions are inserted explicitly.
-create table instagram_archive.account_permission_observations (
-    observation_id   uuid        primary key,
-    account_id       uuid        not null,
-    generation_id    uuid        not null,
-    permission_name  text        not null,
-    permission_status text       not null,
-    raw_record_id    uuid        not null,
-    observed_at      timestamptz not null,
-    constraint account_permission_observations_generation_permission_key
-        unique (account_id, generation_id, permission_name),
-    constraint account_permission_observations_account_id_fkey foreign key (account_id)
-        references instagram_archive.accounts (account_id),
-    constraint account_permission_observations_raw_record_id_fkey foreign key (raw_record_id)
-        references instagram_archive.raw_records (raw_record_id),
-    constraint account_permission_observations_status_check
-        check (permission_status in ('granted', 'declined', 'expired', 'absent', 'unknown'))
-);
-
--- A total closed matrix for the latest generation of one account.
-create table instagram_archive.account_capabilities (
-    account_id       uuid        not null,
-    generation_id    uuid        not null,
-    capability       text        not null,
-    capability_state text        not null,
-    reason            text        not null,
-    observed_at       timestamptz not null,
-    constraint account_capabilities_pkey primary key (account_id, capability),
-    constraint account_capabilities_account_id_fkey foreign key (account_id)
-        references instagram_archive.accounts (account_id),
-    constraint account_capabilities_capability_check check (capability in
-        ('account_identity_read', 'own_media_read', 'content_publish', 'comment_management',
-         'message_management', 'native_saved_read')),
-    constraint account_capabilities_state_check
-        check (capability_state in ('available', 'unavailable', 'not_supported')),
-    constraint account_capabilities_reason_check check (reason in
-        ('granted', 'account_type_unsupported', 'permission_declined', 'permission_expired',
-         'permission_absent', 'permission_unknown', 'missing_permission',
-         'write_consent_required', 'provider_not_supported', 'revoked',
-         'reauthorization_required'))
-);
-
--- Redacted append-only lifecycle evidence. detail may contain only closed operational facts.
-create table instagram_archive.account_credential_audit (
-    audit_id     uuid        primary key,
-    account_id   uuid        not null,
-    change_kind  text        not null,
-    outcome      text        not null,
-    detail       jsonb       not null default '{}',
-    occurred_at  timestamptz not null,
-    constraint account_credential_audit_account_id_fkey foreign key (account_id)
-        references instagram_archive.accounts (account_id),
-    constraint account_credential_audit_change_kind_check check (change_kind in
-        ('authorized', 'refreshed', 'reauthorization_required', 'revoked')),
-    constraint account_credential_audit_outcome_check check (outcome in
-        ('succeeded', 'provider_failed', 'provider_unsupported', 'authentication_failed'))
-);
-
--- One committed reservation per provider HTTP attempt. It deliberately stores no URL or payload.
-create table instagram_archive.provider_api_usage (
-    usage_id           uuid        primary key,
-    operation_id       uuid        not null,
-    account_id         uuid,
-    request_class      text        not null,
-    attempt_ordinal    integer     not null,
-    state              text        not null,
-    outcome            text,
-    http_status        smallint,
-    call_count_percent smallint,
-    cpu_time_percent   smallint,
-    total_time_percent smallint,
-    started_at         timestamptz not null,
-    finished_at        timestamptz,
-    constraint provider_api_usage_operation_ordinal_key unique (operation_id, attempt_ordinal),
-    constraint provider_api_usage_account_id_fkey foreign key (account_id)
-        references instagram_archive.accounts (account_id),
-    constraint provider_api_usage_attempt_ordinal_check check (attempt_ordinal > 0),
-    constraint provider_api_usage_request_class_check check (request_class in
-        ('code_exchange', 'account_discovery', 'permission_discovery', 'token_refresh',
-         'token_revoke', 'own_media_page')),
-    constraint provider_api_usage_state_check check (state in ('started', 'completed')),
-    constraint provider_api_usage_outcome_check check (outcome is null or outcome in
-        ('succeeded', 'authentication', 'validation', 'rate_limited', 'server', 'network',
-         'response_refused', 'provider_unsupported')),
-    constraint provider_api_usage_terminal_check check (
-        (state = 'started' and outcome is null and finished_at is null)
-        or (state = 'completed' and outcome is not null and finished_at is not null)
-    ),
-    constraint provider_api_usage_call_count_percent_check
-        check (call_count_percent between 0 and 100),
-    constraint provider_api_usage_cpu_time_percent_check
-        check (cpu_time_percent between 0 and 100),
-    constraint provider_api_usage_total_time_percent_check
-        check (total_time_percent between 0 and 100)
-);
 
 -- ---------------------------------------------------------------------------------------------
 -- profiles
@@ -255,12 +163,11 @@ comment on table instagram_archive.profiles is
 -- media
 -- ---------------------------------------------------------------------------------------------
 --
--- Post, reel and carousel sources that the official account lane or a Data Export stated. A captured
--- post is not here: it is a row of `captures`. Provenance is mandatory on every row.
+-- Post, reel and carousel sources that a Data Export stated. A captured post is a row of `captures`,
+-- and a post of a connected account is a row of `own_posts`. Provenance is mandatory on every row.
 
 create table instagram_archive.media (
     media_id            uuid        primary key,
-    account_id          uuid,
     provider_media_id   text,
     permalink           text        not null,
     media_type          text        not null,
@@ -274,8 +181,6 @@ create table instagram_archive.media (
     updated_at          timestamptz not null default now(),
     constraint media_provider_media_id_key unique (provider_media_id),
     constraint media_permalink_key unique (permalink),
-    constraint media_account_id_fkey foreign key (account_id)
-        references instagram_archive.accounts (account_id),
     constraint media_media_type_check
         check (media_type in ('image', 'video', 'carousel', 'reel', 'story', 'unknown')),
     constraint media_acquisition_method_check
@@ -352,99 +257,47 @@ alter table instagram_archive.media
     references instagram_archive.media_revisions (revision_id);
 
 -- ---------------------------------------------------------------------------------------------
--- own-media synchronization
+-- own_posts
 -- ---------------------------------------------------------------------------------------------
 --
--- Provider pages are staged under one resumable run. Staged rows have no current-state authority:
--- only a completed run named by own_media_authority is visible as the account's own-media set.
+-- The posts of a connected account, as Meta last stated them. The shortcode of the permalink is the
+-- identity, so a post that its owner also captured is one source with the capture. A post that a
+-- later answer does not name stays: absence is not a deletion.
 
-create table instagram_archive.own_media_sync_runs (
-    run_id                                uuid        primary key,
-    account_id                            uuid        not null,
-    user_ref                              uuid        not null,
-    capability_generation_id              uuid,
-    start_watermark_provider_media_id      text,
-    candidate_watermark_provider_media_id  text,
-    next_cursor                            text,
-    status                                 text        not null,
-    outcome_reason                         text,
-    page_count                             bigint      not null default 0,
-    item_count                             bigint      not null default 0,
-    started_at                             timestamptz not null,
-    updated_at                             timestamptz not null,
-    finished_at                            timestamptz,
-    constraint own_media_sync_runs_account_id_fkey foreign key (account_id)
+create table instagram_archive.own_posts (
+    own_post_id       uuid        primary key,
+    account_id        uuid        not null,
+    user_ref          uuid        not null,
+    provider_media_id text        not null,
+    permalink         text        not null,
+    shortcode         text        not null generated always as (split_part(permalink, '/', 5)) stored,
+    media_type        text        not null,
+    caption           text,
+    published_at      timestamptz not null,
+    answer            bytea       not null,
+    observed_at       timestamptz not null,
+    fact_due          boolean     not null default true,
+    constraint own_posts_user_shortcode_key unique (user_ref, shortcode),
+    constraint own_posts_account_id_fkey foreign key (account_id)
         references instagram_archive.accounts (account_id),
-    constraint own_media_sync_runs_status_check check (status in
-        ('running', 'retryable', 'completed', 'capability_noop', 'failed')),
-    constraint own_media_sync_runs_reason_check check (outcome_reason is null or outcome_reason in
-        ('completed', 'account_type_unsupported', 'permission_declined', 'permission_expired',
-         'permission_absent', 'permission_unknown', 'reauthorization_required', 'revoked',
-         'owner_mismatch', 'capability_changed', 'budget_exhausted', 'page_limit',
-         'provider_retryable', 'response_refused')),
-    constraint own_media_sync_runs_terminal_check check (
-        (status in ('running', 'retryable') and finished_at is null)
-        or (status in ('completed', 'capability_noop', 'failed') and finished_at is not null)
-    ),
-    constraint own_media_sync_runs_counts_check check (page_count >= 0 and item_count >= 0)
+    constraint own_posts_media_type_check
+        check (media_type in ('image', 'video', 'carousel', 'reel', 'unknown'))
 );
 
-create unique index own_media_sync_runs_one_active_per_account
-    on instagram_archive.own_media_sync_runs (account_id)
-    where status in ('running', 'retryable');
+create index own_posts_due_idx
+    on instagram_archive.own_posts (account_id, published_at desc) where fact_due;
 
-create table instagram_archive.own_media_sync_state (
-    account_id                   uuid        primary key,
-    watermark_provider_media_id  text,
-    next_due_at                  timestamptz not null,
-    last_run_id                  uuid,
-    last_outcome                 text,
-    updated_at                   timestamptz not null,
-    constraint own_media_sync_state_account_id_fkey foreign key (account_id)
-        references instagram_archive.accounts (account_id),
-    constraint own_media_sync_state_last_run_id_fkey foreign key (last_run_id)
-        references instagram_archive.own_media_sync_runs (run_id),
-    constraint own_media_sync_state_last_outcome_check check (last_outcome is null or last_outcome in
-        ('completed', 'capability_noop', 'retryable', 'failed'))
-);
-
-create table instagram_archive.own_media_sync_items (
-    run_id                     uuid        not null,
-    provider_media_id          text        not null,
-    owner_provider_account_id  text        not null,
-    media_type                 text        not null,
-    permalink                  text        not null,
-    caption                    text,
-    published_at               timestamptz,
-    media_url                  text,
-    thumbnail_url              text,
-    raw_record_id              uuid        not null,
-    observed_at                timestamptz not null,
-    constraint own_media_sync_items_pkey primary key (run_id, provider_media_id),
-    constraint own_media_sync_items_run_id_fkey foreign key (run_id)
-        references instagram_archive.own_media_sync_runs (run_id),
-    constraint own_media_sync_items_raw_record_id_fkey foreign key (raw_record_id)
-        references instagram_archive.raw_records (raw_record_id),
-    constraint own_media_sync_items_media_type_check
-        check (media_type in ('image', 'video', 'carousel', 'reel'))
-);
-
-create table instagram_archive.own_media_authority (
-    account_id    uuid        primary key,
-    run_id        uuid        not null,
-    activated_at  timestamptz not null,
-    constraint own_media_authority_account_id_fkey foreign key (account_id)
-        references instagram_archive.accounts (account_id),
-    constraint own_media_authority_run_id_fkey foreign key (run_id)
-        references instagram_archive.own_media_sync_runs (run_id)
-);
+comment on column instagram_archive.own_posts.answer is
+    'The answer of Meta about this post, with every member it had. It holds no token and no paging.';
+comment on column instagram_archive.own_posts.fact_due is
+    'The post is new or changed, and its fact is not queued yet.';
 
 -- ---------------------------------------------------------------------------------------------
 -- captures
 -- ---------------------------------------------------------------------------------------------
 --
 -- An explicit Ratatoskr capture proves the user saved an item TO Ratatoskr at captured_at. It does
--- not prove membership in any native list. Capture identity is the pair (user_ref, canonical_url):
+-- not prove membership in any native list. Capture identity is the pair (user_ref, shortcode):
 -- a repeated delivery of the same share by the same user reuses the existing row instead of
 -- creating a second one.
 
@@ -452,6 +305,8 @@ create table instagram_archive.captures (
     capture_id         uuid        primary key,
     user_ref           uuid        not null,
     canonical_url      text        not null,
+    shortcode          text        not null
+        generated always as (split_part(canonical_url, '/', 5)) stored,
     acquisition_method text        not null,
     saved_authority    text        not null,
     client_source      text        not null,
@@ -474,11 +329,11 @@ create table instagram_archive.captures (
              'telegram')),
     constraint captures_status_check
         check (status in ('preserved', 'tombstoned')),
-    constraint captures_user_canonical_key unique (user_ref, canonical_url)
+    constraint captures_user_shortcode_key unique (user_ref, shortcode)
 );
 
 comment on table instagram_archive.captures is
-    'Explicit user captures. (user_ref, canonical_url) is the deduplicating identity; '
+    'Explicit user captures. (user_ref, shortcode) is the deduplicating identity; '
     'client_idempotency_key records the platform operation key for correlation and never '
     'participates in identity.';
 
@@ -514,7 +369,7 @@ comment on table instagram_archive.capture_texts is
 -- capture_operations
 -- ---------------------------------------------------------------------------------------------
 --
--- Captures dedupe on (user_ref, canonical_url), so one capture can carry several Platform
+-- Captures dedupe on (user_ref, shortcode), so one capture can carry several Platform
 -- operations. One row per operation, written with its report, so an operation is answered once.
 
 create table instagram_archive.capture_operations (
@@ -737,14 +592,16 @@ comment on table instagram_archive.export_completeness_reports is
 -- library_posts
 -- ---------------------------------------------------------------------------------------------
 --
--- One row for each source that an owner captured or imported, written in the transaction that
--- accepts the capture or reconciles the import. (collected_at, source_id) is the page key of the
+-- One row for each source that an owner captured, published or imported, written in the transaction
+-- that accepts the capture, stores the own post or reconciles the import. A captured own post has one
+-- row. (collected_at, source_id) is the page key of the
 -- read routes and never changes, so a walk meets a row once while an import writes.
 
 create table instagram_archive.library_posts (
     source_id     uuid        primary key,
     user_ref      uuid        not null,
     capture_id    uuid,
+    own_post_id   uuid,
     import_run_id uuid,
     canonical_url text        not null,
     author        text,
@@ -752,13 +609,17 @@ create table instagram_archive.library_posts (
     constraint library_posts_capture_id_key unique (capture_id),
     constraint library_posts_capture_id_fkey foreign key (capture_id)
         references instagram_archive.captures (capture_id),
+    constraint library_posts_own_post_id_key unique (own_post_id),
+    constraint library_posts_own_post_id_fkey foreign key (own_post_id)
+        references instagram_archive.own_posts (own_post_id),
     constraint library_posts_import_run_id_fkey foreign key (import_run_id)
         references instagram_archive.import_runs (run_id),
-    constraint library_posts_origin_check check (num_nonnulls(capture_id, import_run_id) = 1)
+    constraint library_posts_origin_check
+        check ((import_run_id is null) = (num_nonnulls(capture_id, own_post_id) > 0))
 );
 
 comment on table instagram_archive.library_posts is
-    'The captured and imported posts of one owner, as the read routes list them. source_id is the '
+    'The captured, own and imported posts of one owner, as the read routes list them. source_id is the '
     'social_source_id of the published facts. import_run_id is the first export that named the post.';
 
 create index library_posts_owner_idx
@@ -811,9 +672,11 @@ create table instagram_archive.outbox (
     constraint outbox_subject_is_published_here
         check (subject in
             ('evt.platform.operation.reported.v1', 'evt.social.source.captured.v1',
-             'evt.social.source.updated.v1', 'evt.social.source.removed.v1')),
+             'evt.social.source.updated.v1', 'evt.social.source.removed.v1',
+             'evt.platform.notification.raised.v1')),
     constraint outbox_aggregate_type_is_known
-        check (aggregate_type in ('capture', 'media', 'account', 'import', 'operation')),
+        check (aggregate_type in
+            ('capture', 'own_post', 'media', 'account', 'import', 'operation')),
     constraint outbox_ack_outcome_is_known
         check (ack_outcome in ('applied', 'refused')),
     constraint outbox_ack_is_whole
@@ -918,8 +781,7 @@ comment on table instagram_archive.deletion_effects is
 create table instagram_archive.local_source_removals (
     user_ref         uuid        not null,
     social_source_id uuid        not null,
-    capture_id       uuid,
-    media_id         uuid,
+    capture_id       uuid        not null,
     operation_id     uuid        not null,
     reason           text        not null,
     removed_at       timestamptz not null,
@@ -927,9 +789,7 @@ create table instagram_archive.local_source_removals (
     constraint local_source_removals_operation_id_fkey foreign key (operation_id)
         references instagram_archive.deletion_operations (operation_id),
     constraint local_source_removals_reason_check
-        check (reason in ('user_requested', 'retention_policy')),
-    constraint local_source_removals_subject_check
-        check (num_nonnulls(capture_id, media_id) = 1)
+        check (reason in ('user_requested', 'retention_policy'))
 );
 
 comment on table instagram_archive.local_source_removals is

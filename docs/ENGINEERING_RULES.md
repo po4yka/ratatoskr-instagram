@@ -5,24 +5,22 @@ you change. `AGENTS.md` (Invariants) comes first when the two seem to differ. Th
 `docs/specs/` state the behaviour that exists today; a rule here that no spec or code covers yet
 still binds the change that adds the behaviour.
 
-## Official account and OAuth
-
-The product does not offer this lane. The rules bind the code that exists.
+## Official account
 
 - Implement only what the supported API and the granted scopes allow: professional account identity,
   the account's own media catalog and metadata, and captions or comments where they are authorized.
   Publishing and messaging need separate permissions and a reviewed product scope.
-- Request the minimum scopes. Record the granted scopes and the capability state of each account.
+- Ask the owner for a token with the minimum permissions, and prove a permission with an answer of Meta.
 - Do not assume that a personal account has the capabilities of a professional account.
-- Validate the OAuth `state`, the binding of the callback to the user, the redirect URI, and the
-  PKCE or nonce requirements of the flow.
-- Record the provider account ID, the granted scopes, expiry, refresh, revocation and
-  reauthorization.
-- Detect a lost scope or capability, and move the connection to an explicit degraded or
-  reauthorization state.
-- Audit permission changes and provider writes.
-- Match provider objects by stable external ID. Usernames, captions, URLs and display attributes can
-  change.
+- Take a token only from the standard input of an operator command. Never log a request URL, because it
+  holds the token.
+- Record the provider account ID, expiry, refresh, disconnect and reauthorization.
+- Move an account whose token or permission is lost to `reauthorization_required`, and tell its owner
+  once. A temporary fault never does that.
+- Audit each change of a credential, and each provider write.
+- Match an account by its stable provider ID and a post by its shortcode. User names, captions and the
+  path of a permalink can change.
+- Limit the facts of a pass, because Knowledge analyses each one for money.
 - Keep provider SDK and HTTP types inside adapters, and publish normalized social-source events.
 - Do not turn this service into a general Instagram or social automation product.
 

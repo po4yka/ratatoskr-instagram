@@ -19,8 +19,10 @@ How the service erases one capture or one connected account for its owner, witho
 ## Removal facts
 
 - When a deletion removes the last holding of a source, it appends exactly one `social.source.removed.v1` with the reason `user_requested`. The erasure, the removal guard and the outbox row commit together.
-- The deletion of a capture always appends the fact, because a capture is the one holding of its source. It erases the capture, its texts, notes, operations, analysis links and earlier facts.
-- The deletion of a connection erases the media of the account with its revisions, its raw answers and one source for each item. It touches no capture.
+- The deletion of a capture always appends the fact. It erases the capture, its texts, notes, operations, analysis links and earlier facts, and the own post with the same shortcode. The guard keeps a later pass from storing that post again.
+- The deletion of a connection erases the account, its token, its history, its notifications and its own posts with the answers of Meta. Each own post without a capture is a source that ends, with one removal fact.
+- It deletes no capture. An own post that is also captured stays as a capture, and an update with the captured text replaces the text of Meta when the capture has one. Known gap: a capture without a text publishes nothing, so Knowledge keeps the caption of Meta until the capture is deleted.
+- The deletion of a connection sets no removal guard, because the same account can be connected again.
 - The media that a Data Export named stays after both deletions.
 - The capture leaves the read routes in the same transaction. A post that a data export named stays, because it is a source of its own.
 - An earlier outbox row of the erased record is deleted too, except a removal that is not acknowledged yet.

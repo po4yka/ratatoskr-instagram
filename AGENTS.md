@@ -164,7 +164,7 @@ Telegram, or another provider's credentials.
 
 | When you change | Read |
 |---|---|
-| Accounts, OAuth or own media | [Official account](docs/ENGINEERING_RULES.md#official-account-and-oauth) |
+| Accounts, tokens or own posts | [Official account](docs/ENGINEERING_RULES.md#official-account) |
 | Capture intake or a client source | [Capture](docs/ENGINEERING_RULES.md#explicit-capture), `docs/CAPABILITY_MATRIX.md` |
 | Provider answers or availability | [Provider answers](docs/ENGINEERING_RULES.md#provider-answers-and-availability) |
 | Media bytes or deletion | [Media](docs/ENGINEERING_RULES.md#media), `docs/specs/privacy-deletion.md` |
@@ -175,7 +175,7 @@ Telegram, or another provider's credentials.
 ## Cross-repository changes
 
 Use a workspace changeset for a change to social, event, BlobStore or media contracts, the capture
-API, Knowledge inputs, article requests, OAuth callbacks or scopes, Data Export completeness,
+API, Knowledge inputs, article requests, account permissions, Data Export completeness,
 deployment secrets, or a cutover. The order is contracts, consumers, then this producer. State
 compatibility, rollout, rollback, privacy, reprocessing or reindexing, and the authority users see.
 

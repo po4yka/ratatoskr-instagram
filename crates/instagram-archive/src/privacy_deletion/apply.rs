@@ -1,9 +1,9 @@
 //! Atomic SQL erasure and shared-holding decisions.
 
-use super::{
-    DeletionRequest, DeletionTarget, PersistenceError, PrivacyDeletionError, Uuid,
-    append_removal_fact, append_source_removal_fact, instant_from_time, own_media_source_identity,
-    source_identity,
+use super::{DeletionRequest, DeletionTarget, PersistenceError, PrivacyDeletionError, Uuid};
+use crate::publishing::{
+    FactKind, append_fact, append_removal_fact, append_source_removal_fact, has_text,
+    instant_from_time, source_identity,
 };
 
 pub(super) async fn apply_target_rows(
@@ -66,6 +66,9 @@ pub(super) async fn apply_target_rows(
             .await
             .map_err(PersistenceError::Query)?;
     }
+    crate::own_media::erase_of_capture(transaction, capture_id)
+        .await
+        .map_err(PersistenceError::Query)?;
     sqlx::query("delete from instagram_archive.captures where capture_id = $1")
         .bind(capture_id)
         .execute(&mut **transaction)
@@ -74,10 +77,11 @@ pub(super) async fn apply_target_rows(
     Ok(())
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "the transaction keeps the complete inventory and shared-holding decisions together"
-)]
+/// An own post of the connection, and the capture that also preserves its source.
+type OwnPost = (Uuid, String, Option<Uuid>);
+
+/// Erases the connection and everything that Meta stated about it. A source that the owner also
+/// captured stays, with what the capture proves.
 async fn apply_connection_rows(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     request: DeletionRequest,
@@ -85,164 +89,107 @@ async fn apply_connection_rows(
     let DeletionTarget::Connection(account_id) = request.target else {
         return Ok(());
     };
-    let raw_ids: Vec<Uuid> = sqlx::query_scalar(
-        "select distinct raw_record_id from (\
-           select raw_record_id from instagram_archive.account_permission_observations \
-            where account_id = $1 \
-           union all \
-           select raw_record_id from instagram_archive.profiles \
-            where account_id = $1 and raw_record_id is not null \
-           union all \
-           select item.raw_record_id from instagram_archive.own_media_sync_items item \
-            join instagram_archive.own_media_sync_runs run on run.run_id = item.run_id \
-            where run.account_id = $1\
-         ) raw_ids order by raw_record_id",
-    )
-    .bind(account_id)
-    .fetch_all(&mut **transaction)
-    .await
-    .map_err(PersistenceError::Query)?;
-
-    let media_rows: Vec<(Uuid, Option<String>, String)> = sqlx::query_as(
-        "select media_id, provider_media_id, permalink from instagram_archive.media \
-         where account_id = $1 order by media_id",
-    )
-    .bind(account_id)
-    .fetch_all(&mut **transaction)
-    .await
-    .map_err(PersistenceError::Query)?;
-    for (media_id, provider_media_id, permalink) in media_rows {
-        let source_id = provider_media_id.as_deref().map_or_else(
-            || source_identity(request.user_ref, &permalink),
-            |provider_id| own_media_source_identity(request.user_ref, provider_id),
-        );
-        let removed_at = time::OffsetDateTime::now_utc();
-        append_source_removal_fact(
-            transaction,
-            request.user_ref,
-            source_id,
-            "media",
-            media_id,
-            ratatoskr_social_contracts::RemovalReason::UserRequested,
-            instant_from_time(removed_at, media_id)?,
-        )
-        .await?;
-        sqlx::query(
-            "delete from instagram_archive.outbox \
-             where aggregate_type = 'media' and aggregate_id = $1 \
-               and not (subject = 'evt.social.source.removed.v1' and acknowledged_at is null)",
-        )
-        .bind(media_id)
-        .execute(&mut **transaction)
-        .await
-        .map_err(PersistenceError::Query)?;
-        sqlx::query(
-            "insert into instagram_archive.local_source_removals \
-             (user_ref, social_source_id, media_id, operation_id, reason, removed_at) \
-             values ($1, $2, $3, $4, 'user_requested', $5) \
-             on conflict (user_ref, social_source_id) do nothing",
-        )
-        .bind(request.user_ref)
-        .bind(source_id)
-        .bind(media_id)
-        .bind(request.operation_id)
-        .bind(removed_at)
-        .execute(&mut **transaction)
-        .await
-        .map_err(PersistenceError::Query)?;
-        erase_connection_media(transaction, media_id).await?;
-    }
-
-    for statement in [
-        "delete from instagram_archive.own_media_authority where account_id = $1",
-        "delete from instagram_archive.own_media_sync_state where account_id = $1",
-    ] {
-        sqlx::query(statement)
-            .bind(account_id)
-            .execute(&mut **transaction)
-            .await
-            .map_err(PersistenceError::Query)?;
-    }
+    // The captures come first, in the order that every other writer of both rows keeps.
     sqlx::query(
-        "delete from instagram_archive.own_media_sync_items where run_id in \
-         (select run_id from instagram_archive.own_media_sync_runs where account_id = $1)",
+        "select 1 from instagram_archive.captures capture \
+         join instagram_archive.own_posts own \
+           on own.user_ref = capture.user_ref and own.shortcode = capture.shortcode \
+         where own.account_id = $1 order by capture.capture_id for update of capture",
     )
     .bind(account_id)
     .execute(&mut **transaction)
     .await
     .map_err(PersistenceError::Query)?;
+    let own_posts: Vec<OwnPost> = sqlx::query_as(
+        "select own.own_post_id, own.permalink, \
+                (select capture_id from instagram_archive.captures capture \
+                 where capture.user_ref = own.user_ref and capture.shortcode = own.shortcode \
+                   and capture.status = 'preserved') \
+         from instagram_archive.own_posts own \
+         where own.account_id = $1 order by own.own_post_id for update of own",
+    )
+    .bind(account_id)
+    .fetch_all(&mut **transaction)
+    .await
+    .map_err(PersistenceError::Query)?;
+    for own_post in own_posts {
+        erase_own_post(transaction, request.user_ref, own_post).await?;
+    }
     for statement in [
-        "delete from instagram_archive.own_media_sync_runs where account_id = $1",
-        "delete from instagram_archive.account_capabilities where account_id = $1",
-        "delete from instagram_archive.account_permission_observations where account_id = $1",
+        "delete from instagram_archive.outbox \
+         where aggregate_type = 'account' and aggregate_id = $1",
         "delete from instagram_archive.profiles where account_id = $1",
-        "delete from instagram_archive.provider_api_usage where account_id = $1",
-        "delete from instagram_archive.oauth_flows where account_id = $1",
         "delete from instagram_archive.credentials where account_id = $1",
         "delete from instagram_archive.account_credential_audit where account_id = $1",
+        "delete from instagram_archive.accounts where account_id = $1",
     ] {
-        sqlx::query(statement)
-            .bind(account_id)
-            .execute(&mut **transaction)
-            .await
-            .map_err(PersistenceError::Query)?;
+        execute(transaction, statement, account_id).await?;
     }
+    Ok(())
+}
 
-    for raw_id in raw_ids {
-        erase_unreferenced_raw(transaction, raw_id).await?;
+/// Erases one own post. Without a capture its source is gone, so Knowledge gets a removal. With one,
+/// Knowledge gets the text of the capture again, when the capture has a text.
+///
+/// No row guards the source against a new connection: the owner deleted the connection and not the
+/// post.
+async fn erase_own_post(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    owner: Uuid,
+    (own_post_id, permalink, capture_id): OwnPost,
+) -> Result<(), PrivacyDeletionError> {
+    if capture_id.is_none() {
+        append_source_removal_fact(
+            transaction,
+            owner,
+            source_identity(owner, &permalink),
+            "own_post",
+            own_post_id,
+            ratatoskr_social_contracts::RemovalReason::UserRequested,
+            instant_from_time(time::OffsetDateTime::now_utc(), own_post_id)?,
+        )
+        .await?;
     }
-    sqlx::query("delete from instagram_archive.accounts where account_id = $1")
-        .bind(account_id)
+    for statement in [
+        "delete from instagram_archive.library_posts \
+         where own_post_id = $1 and capture_id is null",
+        "update instagram_archive.library_posts set own_post_id = null where own_post_id = $1",
+        "delete from instagram_archive.outbox \
+         where aggregate_type = 'own_post' and aggregate_id = $1 \
+           and not (subject = 'evt.social.source.removed.v1' and acknowledged_at is null)",
+        "delete from instagram_archive.own_posts where own_post_id = $1",
+    ] {
+        execute(transaction, statement, own_post_id).await?;
+    }
+    let Some(capture_id) = capture_id else {
+        return Ok(());
+    };
+    execute(
+        transaction,
+        "delete from instagram_archive.outbox \
+         where aggregate_type = 'capture' and aggregate_id = $1 \
+           and payload #>> '{payload,source,acquisition}' = 'official_api'",
+        capture_id,
+    )
+    .await?;
+    if has_text(transaction, capture_id)
+        .await
+        .map_err(PersistenceError::Query)?
+    {
+        append_fact(transaction, FactKind::Updated, capture_id, None).await?;
+    }
+    Ok(())
+}
+
+async fn execute(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    statement: &'static str,
+    id: Uuid,
+) -> Result<(), PrivacyDeletionError> {
+    sqlx::query(statement)
+        .bind(id)
         .execute(&mut **transaction)
         .await
         .map_err(PersistenceError::Query)?;
-    Ok(())
-}
-
-async fn erase_connection_media(
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    media_id: Uuid,
-) -> Result<(), PrivacyDeletionError> {
-    let raw_ids: Vec<Uuid> = sqlx::query_scalar(
-        "select distinct raw_record_id from instagram_archive.media_revisions \
-         where media_id = $1 order by raw_record_id",
-    )
-    .bind(media_id)
-    .fetch_all(&mut **transaction)
-    .await
-    .map_err(PersistenceError::Query)?;
-    for statement in [
-        "delete from instagram_archive.media_relations where parent_media_id = $1 or child_media_id = $1",
-        "delete from instagram_archive.own_media_authority where account_id = (select account_id from instagram_archive.media where media_id = $1)",
-        "update instagram_archive.media set current_revision_id = null where media_id = $1",
-        "delete from instagram_archive.media_revisions where media_id = $1",
-        "delete from instagram_archive.media where media_id = $1",
-    ] {
-        sqlx::query(statement)
-            .bind(media_id)
-            .execute(&mut **transaction)
-            .await
-            .map_err(PersistenceError::Query)?;
-    }
-    for raw_id in raw_ids {
-        erase_unreferenced_raw(transaction, raw_id).await?;
-    }
-    Ok(())
-}
-
-/// Deletes one raw record, unless a revision that stays still names it.
-async fn erase_unreferenced_raw(
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    raw_record_id: Uuid,
-) -> Result<(), PrivacyDeletionError> {
-    sqlx::query(
-        "delete from instagram_archive.raw_records r where raw_record_id = $1 \
-           and not exists (select 1 from instagram_archive.media_revisions revision \
-                           where revision.raw_record_id = r.raw_record_id)",
-    )
-    .bind(raw_record_id)
-    .execute(&mut **transaction)
-    .await
-    .map_err(PersistenceError::Query)?;
     Ok(())
 }

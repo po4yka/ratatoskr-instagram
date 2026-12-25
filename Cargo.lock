@@ -1991,6 +1991,7 @@ name = "ratatoskr-instagram-archive"
 version = "0.1.0"
 dependencies = [
  "aes-gcm",
+ "axum",
  "base64 0.23.1",
  "futures-util",
  "metrics",
@@ -2001,6 +2002,7 @@ dependencies = [
  "ratatoskr-event-envelope",
  "ratatoskr-identifiers",
  "ratatoskr-instagram-archive",
+ "ratatoskr-notification-contracts",
  "ratatoskr-operation-contracts",
  "ratatoskr-service-runtime",
  "ratatoskr-social-contracts",
@@ -2040,7 +2042,6 @@ dependencies = [
  "ratatoskr-operation-contracts",
  "ratatoskr-service-runtime",
  "ratatoskr-social-contracts",
- "reqwest",
  "secrecy",
  "serde",
  "serde_json",
@@ -2054,6 +2055,20 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "zip",
+]
+
+[[package]]
+name = "ratatoskr-notification-contracts"
+version = "0.1.0"
+source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=94c5c0b231f3580640a02ecfa9d15b84ae1d0568#94c5c0b231f3580640a02ecfa9d15b84ae1d0568"
+dependencies = [
+ "ratatoskr-event-envelope",
+ "ratatoskr-identifiers",
+ "regex",
+ "schemars",
+ "serde",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]
@@ -2199,9 +2214,6 @@ dependencies = [
  "rustls",
  "rustls-pki-types",
  "rustls-platform-verifier",
- "serde",
- "serde_json",
- "serde_urlencoded",
  "sync_wrapper",
  "tokio",
  "tokio-rustls",

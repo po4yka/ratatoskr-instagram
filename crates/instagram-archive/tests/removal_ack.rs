@@ -295,10 +295,11 @@ async fn an_acknowledgement_for_another_owner_or_an_unknown_id_changes_nothing()
 async fn only_finished_rows_that_nothing_reads_are_deleted() {
     let test = TestDatabase::create().await.expect("a disposable database");
     let owner = Uuid::now_v7();
-    let [report, recent, fact, open, applied, refused] =
-        std::array::from_fn::<Uuid, 6, _>(|_| Uuid::now_v7());
+    let [report, notification, recent, fact, open, applied, refused] =
+        std::array::from_fn::<Uuid, 7, _>(|_| Uuid::now_v7());
     for (id, subject) in [
         (report, REPORT_SUBJECT),
+        (notification, "evt.platform.notification.raised.v1"),
         (recent, REPORT_SUBJECT),
         (fact, CAPTURED_SUBJECT),
         (open, REMOVAL_SUBJECT),
@@ -311,7 +312,7 @@ async fn only_finished_rows_that_nothing_reads_are_deleted() {
     answer(&test, applied, &tenant(owner), AckOutcome::Applied).await;
     answer(&test, refused, &tenant(owner), AckOutcome::Refused).await;
     let old = KEEP_FINISHED.as_secs_f64() + 60.0;
-    for id in [report, fact, open, applied, refused] {
+    for id in [report, notification, fact, open, applied, refused] {
         published_ago(&test, id, old).await;
     }
     // A report that the bus never took is not finished, however old it is.
@@ -325,7 +326,7 @@ async fn only_finished_rows_that_nothing_reads_are_deleted() {
     let deleted = delete_finished(test.database.pool(), KEEP_FINISHED, 100)
         .await
         .expect("the finished rows are deleted");
-    assert_eq!(deleted, 1);
+    assert_eq!(deleted, 2);
 
     let mut kept: Vec<Uuid> = sqlx::query_scalar("select message_id from instagram_archive.outbox")
         .fetch_all(test.database.pool())
@@ -336,7 +337,7 @@ async fn only_finished_rows_that_nothing_reads_are_deleted() {
     wanted.sort_unstable();
     assert_eq!(
         kept, wanted,
-        "the old report and the applied removal are gone"
+        "the old report, the old notification and the applied removal are gone"
     );
     test.cleanup().await.expect("cleanup");
 }
@@ -498,17 +499,17 @@ async fn a_capture_deletion_keeps_the_unacknowledged_removal() {
 }
 
 #[tokio::test]
-async fn a_connection_deletion_keeps_the_unacknowledged_removal_of_its_media() {
+async fn a_connection_deletion_keeps_the_unacknowledged_removal_of_its_posts() {
     let test = TestDatabase::create().await.expect("a disposable database");
     let pool = test.database.pool();
     let owner = Uuid::now_v7();
     let account_id = Uuid::now_v7();
-    let media_id = Uuid::now_v7();
+    let own_post_id = Uuid::now_v7();
     sqlx::query(
         "insert into instagram_archive.accounts \
          (account_id, user_ref, provider_account_id, username, account_type, connection_status, \
-          scopes, connected_at) values ($1, $2, 'provider-keep-removal', 'redacted', \
-          'business', 'connected', array['instagram_business_basic'], now())",
+          connected_at, updated_at, sync_due_at) values ($1, $2, 'provider-keep-removal', \
+          'redacted', 'business', 'connected', now(), now(), now())",
     )
     .bind(account_id)
     .bind(owner)
@@ -516,28 +517,28 @@ async fn a_connection_deletion_keeps_the_unacknowledged_removal_of_its_media() {
     .await
     .expect("the account is stored");
     sqlx::query(
-        "insert into instagram_archive.media \
-         (media_id, account_id, provider_media_id, permalink, media_type, acquisition_method, \
-          saved_authority, upstream_status) values ($1, $2, 'keep-removal-1', \
-          'https://www.instagram.com/p/KEEPREM2/', 'image', 'official_api', \
-          'authoritative_platform_state', 'available')",
+        "insert into instagram_archive.own_posts \
+         (own_post_id, account_id, user_ref, provider_media_id, permalink, media_type, \
+          published_at, answer, observed_at) values ($1, $2, $3, '4242', \
+          'https://www.instagram.com/p/KEEPREM2/', 'image', now(), '\\x7b7d', now())",
     )
-    .bind(media_id)
+    .bind(own_post_id)
     .bind(account_id)
+    .bind(owner)
     .execute(pool)
     .await
-    .expect("the media is stored");
+    .expect("the post is stored");
     let rows = [
         insert_aggregate_row(
             &test,
-            "media",
-            media_id,
+            "own_post",
+            own_post_id,
             "evt.social.source.updated.v1",
             false,
         )
         .await,
-        insert_aggregate_row(&test, "media", media_id, REMOVAL_SUBJECT, true).await,
-        insert_aggregate_row(&test, "media", media_id, REMOVAL_SUBJECT, false).await,
+        insert_aggregate_row(&test, "own_post", own_post_id, REMOVAL_SUBJECT, true).await,
+        insert_aggregate_row(&test, "own_post", own_post_id, REMOVAL_SUBJECT, false).await,
     ];
     DeletionStore::new(&test.database)
         .apply(DeletionRequest {
@@ -548,9 +549,9 @@ async fn a_connection_deletion_keeps_the_unacknowledged_removal_of_its_media() {
         .await
         .expect("the connection deletion succeeds");
     assert_eq!(
-        surviving(&test, media_id, &rows).await,
+        surviving(&test, own_post_id, &rows).await,
         [false, false, true],
-        "the same rule holds on the own-media path"
+        "the same rule holds for an own post"
     );
     test.cleanup().await.expect("cleanup");
 }
