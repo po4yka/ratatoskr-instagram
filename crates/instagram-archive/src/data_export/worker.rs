@@ -3,19 +3,22 @@
 use std::time::Duration;
 
 use sqlx::PgPool;
+use time::OffsetDateTime;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use crate::publishing::PublishError;
 use crate::telemetry::{
     DataExportCategory, DataExportFailure, DataExportGap, DataExportOutcome, DataExportStage,
     DataExportWarning, record_data_export_category, record_data_export_failure,
-    record_data_export_gap, record_data_export_stage, record_data_export_warning,
+    record_data_export_gap, record_data_export_stage, record_data_export_waiting,
+    record_data_export_warning,
 };
 use crate::{DataExportConfig, Database, PersistenceError};
 
 use super::{
     ArchiveFailureClass, ArchiveLimits, CompletenessReport, DataExportStore, ImportError,
-    ParsedExport, ParserError, ReceiptError,
+    ParsedExport, ParserError, ReceiptError, posts,
 };
 
 /// Outcome of one bounded worker pass.
@@ -37,6 +40,7 @@ pub struct DataExportWorker {
     limits: ArchiveLimits,
     batch_size: u32,
     poll_interval: Duration,
+    facts_per_hour: u32,
 }
 
 impl DataExportWorker {
@@ -60,6 +64,7 @@ impl DataExportWorker {
             },
             batch_size: config.worker_batch_size,
             poll_interval: Duration::from_millis(config.worker_poll_interval_ms),
+            facts_per_hour: config.facts_per_hour,
         })
     }
 
@@ -71,7 +76,8 @@ impl DataExportWorker {
     ///
     /// # Errors
     ///
-    /// Returns [`ImportError`] when selection or non-input stage work fails.
+    /// Returns [`ImportError`] when selection or non-input stage work fails. A run that fails
+    /// does not stop the other runs of the batch.
     pub async fn run_once(&self) -> Result<WorkerPass, ImportError> {
         let rows: Vec<(Uuid, String)> = sqlx::query_as(
             "select run_id, state from instagram_archive.import_runs
@@ -87,15 +93,26 @@ impl DataExportWorker {
             selected: u32::try_from(rows.len()).unwrap_or(u32::MAX),
             ..WorkerPass::default()
         };
+        let mut failure = None;
         for (run_id, state) in rows {
-            match Box::pin(self.advance(run_id, &state)).await {
+            let outcome = match Box::pin(self.advance(run_id, &state)).await {
+                Err(error) if is_permanent(&error) => {
+                    tracing::error!(
+                        error_class = worker_error_class(&error),
+                        "a Data Export run can never finish"
+                    );
+                    self.store.give_up(run_id).await.map(|()| "failed")
+                }
+                outcome => outcome,
+            };
+            match outcome {
                 Ok("reconciled") => pass.reconciled = pass.reconciled.saturating_add(1),
                 Ok("failed") => pass.failed = pass.failed.saturating_add(1),
                 Ok(_) | Err(ImportError::StateConflict) => {}
-                Err(error) => return Err(error),
+                Err(error) => failure = failure.or(Some(error)),
             }
         }
-        Ok(pass)
+        failure.map_or(Ok(pass), Err)
     }
 
     /// Polls until shutdown, retrying transient pass failures on the next tick.
@@ -116,9 +133,25 @@ impl DataExportWorker {
                             "Data Export worker pass failed"
                         );
                     }
+                    if let Err(error) = self.publish().await {
+                        tracing::error!(
+                            error_class = worker_error_class(&error),
+                            "a portion of imported posts could not be queued"
+                        );
+                    }
                 }
             }
         }
+    }
+
+    /// Queues the facts that are due, and shows how many posts wait.
+    async fn publish(&self) -> Result<(), ImportError> {
+        let published = self
+            .store
+            .publish_portion(self.facts_per_hour, OffsetDateTime::now_utc())
+            .await;
+        record_data_export_waiting(posts::waiting(&self.pool).await?);
+        published.map(drop)
     }
 
     async fn advance(&self, run_id: Uuid, initial: &str) -> Result<&'static str, ImportError> {
@@ -238,6 +271,8 @@ fn record_parsed_counts(parsed: &ParsedExport) {
             "unknown_saved_record" => DataExportWarning::UnknownSavedRecord,
             "unknown_saved_section_field" => DataExportWarning::UnknownSavedSectionField,
             "unknown_archive_section" => DataExportWarning::UnknownArchiveSection,
+            "caption_label_unknown" => DataExportWarning::CaptionLabelUnknown,
+            "caption_unusable" => DataExportWarning::CaptionUnusable,
             "media_bytes_reference_only" => DataExportWarning::MediaBytesReferenceOnly,
             _ => continue,
         };
@@ -276,12 +311,30 @@ const fn import_failure(error: &ImportError) -> DataExportFailure {
             ArchiveFailureClass::UnsupportedEncoding => DataExportFailure::UnsupportedEncoding,
             ArchiveFailureClass::ResourceLimit => DataExportFailure::ArchiveLimit,
         },
+        ImportError::Parser(
+            ParserError::HtmlFormat | ParserError::SavedPostsMissing | ParserError::SeveralExports,
+        ) => DataExportFailure::NoSavedPosts,
         ImportError::Parser(ParserError::UnsupportedLayout) => DataExportFailure::UnsupportedLayout,
         ImportError::Parser(ParserError::InvalidJson) => DataExportFailure::InvalidJson,
         ImportError::Publish(_) => DataExportFailure::Publish,
         ImportError::Reconciliation | ImportError::Receipt(_) => DataExportFailure::Persistence,
         ImportError::StateConflict => DataExportFailure::StateConflict,
     }
+}
+
+/// Whether the same step fails again in every later pass. A storage or a database that does not
+/// answer is not such a failure.
+const fn is_permanent(error: &ImportError) -> bool {
+    matches!(
+        error,
+        ImportError::Reconciliation
+            | ImportError::Receipt(ReceiptError::CorruptEvidence)
+            | ImportError::Publish(
+                PublishError::ContractViolation(..)
+                    | PublishError::InvalidStoredPermalink(_)
+                    | PublishError::Serialization(_)
+            )
+    )
 }
 
 fn handled_input_failure(error: ImportError) -> Result<&'static str, ImportError> {

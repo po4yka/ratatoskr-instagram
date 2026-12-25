@@ -29,6 +29,10 @@ pub enum OwnedDataClass {
     CaptureNotes,
     /// `instagram_archive.library_posts`.
     LibraryPosts,
+    /// `instagram_archive.export_posts`.
+    ExportPosts,
+    /// `instagram_archive.export_operations`.
+    ExportOperations,
     /// `instagram_archive.export_snapshots`.
     ExportSnapshots,
     /// `instagram_archive.import_runs`.
@@ -72,6 +76,8 @@ impl OwnedDataClass {
             Self::CaptureAnalysisLinks => "table:capture_analysis_links",
             Self::CaptureNotes => "table:capture_notes",
             Self::LibraryPosts => "table:library_posts",
+            Self::ExportPosts => "table:export_posts",
+            Self::ExportOperations => "table:export_operations",
             Self::ExportSnapshots => "table:export_snapshots",
             Self::ImportRuns => "table:import_runs",
             Self::ImportRunTransitions => "table:import_run_transitions",

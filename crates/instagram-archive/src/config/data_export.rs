@@ -1,18 +1,16 @@
-//! Closed, redacted configuration for authenticated Data Export intake.
+//! Closed configuration of the Data Export intake.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+use ratatoskr_social_contracts::data_export_receipt::MAX_ARCHIVE_BYTES;
 use serde::Serialize;
-use sha2::{Digest as _, Sha256};
-use uuid::Uuid;
 
 use super::{Violation, parse_positive, validate_range};
 
 /// Immutable Data Export intake and hostile-archive limits.
-#[derive(Clone, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct DataExportConfig {
-    /// Whether authenticated archive receipt and worker processing are enabled.
+    /// Whether archive receipt and worker processing are enabled.
     pub enabled: bool,
     /// Private content-addressed archive object root.
     pub blob_root: Option<PathBuf>,
@@ -38,39 +36,8 @@ pub struct DataExportConfig {
     pub worker_poll_interval_ms: u64,
     /// Maximum runs claimed in one worker pass.
     pub worker_batch_size: u32,
-    #[serde(skip_serializing)]
-    credential_hashes: BTreeMap<[u8; 32], Uuid>,
-}
-
-impl std::fmt::Debug for DataExportConfig {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("DataExportConfig")
-            .field("enabled", &self.enabled)
-            .field("blob_root", &self.blob_root)
-            .field("staging_root", &self.staging_root)
-            .field("max_body_bytes", &self.max_body_bytes)
-            .field("max_entries", &self.max_entries)
-            .field("max_entry_path_bytes", &self.max_entry_path_bytes)
-            .field("max_path_depth", &self.max_path_depth)
-            .field(
-                "max_total_compressed_bytes",
-                &self.max_total_compressed_bytes,
-            )
-            .field(
-                "max_total_decompressed_bytes",
-                &self.max_total_decompressed_bytes,
-            )
-            .field(
-                "max_entry_decompressed_bytes",
-                &self.max_entry_decompressed_bytes,
-            )
-            .field("max_compression_ratio", &self.max_compression_ratio)
-            .field("worker_poll_interval_ms", &self.worker_poll_interval_ms)
-            .field("worker_batch_size", &self.worker_batch_size)
-            .field("credential_hashes", &"[REDACTED]")
-            .finish()
-    }
+    /// Facts of imported posts that one owner sends to analysis in one hour.
+    pub facts_per_hour: u32,
 }
 
 impl Default for DataExportConfig {
@@ -79,67 +46,22 @@ impl Default for DataExportConfig {
             enabled: false,
             blob_root: None,
             staging_root: None,
-            max_body_bytes: 5 * 1024 * 1024 * 1024,
+            max_body_bytes: MAX_ARCHIVE_BYTES,
             max_entries: 20_000,
             max_entry_path_bytes: 1_024,
             max_path_depth: 12,
-            max_total_compressed_bytes: 5 * 1024 * 1024 * 1024,
+            max_total_compressed_bytes: MAX_ARCHIVE_BYTES,
             max_total_decompressed_bytes: 20 * 1024 * 1024 * 1024,
             max_entry_decompressed_bytes: 64 * 1024 * 1024,
             max_compression_ratio: 200,
             worker_poll_interval_ms: 1_000,
             worker_batch_size: 4,
-            credential_hashes: BTreeMap::new(),
+            facts_per_hour: 20,
         }
     }
 }
 
 impl DataExportConfig {
-    /// Resolves an opaque bearer credential to its configured owner.
-    #[must_use]
-    pub fn authenticate(&self, token: &str) -> Option<Uuid> {
-        let digest: [u8; 32] = Sha256::digest(token.as_bytes()).into();
-        self.credential_hashes.get(&digest).copied()
-    }
-
-    pub(super) fn credentials_configured(&self) -> bool {
-        !self.credential_hashes.is_empty()
-    }
-
-    pub(super) fn set_bearer_tokens(&mut self, value: &str) -> Result<(), &'static str> {
-        let mut hashes = BTreeMap::new();
-        let mut owners = BTreeSet::new();
-        let entries = value.split(',').collect::<Vec<_>>();
-        if entries.is_empty() || entries.len() > 100 {
-            return Err("must contain between one and 100 owner:token entries");
-        }
-        for entry in entries {
-            let Some((owner, token)) = entry.split_once(':') else {
-                return Err("must contain owner-uuid:opaque-token entries");
-            };
-            let owner = Uuid::parse_str(owner)
-                .map_err(|_| "must contain valid owner UUIDs without echoing values")?;
-            if !owners.insert(owner) {
-                return Err("must not repeat an owner UUID");
-            }
-            if !(32..=256).contains(&token.len())
-                || !token
-                    .bytes()
-                    .all(|byte| byte.is_ascii_graphic() && byte != b':' && byte != b',')
-            {
-                return Err(
-                    "tokens must be 32 to 256 visible ASCII characters without colon or comma",
-                );
-            }
-            let digest: [u8; 32] = Sha256::digest(token.as_bytes()).into();
-            if hashes.insert(digest, owner).is_some() {
-                return Err("must not repeat a bearer token");
-            }
-        }
-        self.credential_hashes = hashes;
-        Ok(())
-    }
-
     #[expect(
         clippy::too_many_lines,
         reason = "one validation inventory keeps every finite Data Export bound reviewable together"
@@ -156,11 +78,6 @@ impl DataExportConfig {
                     self.staging_root.is_some(),
                     "RATATOSKR__DATA_EXPORT__STAGING_ROOT",
                     "is required when Data Export intake is enabled",
-                ),
-                (
-                    self.credentials_configured(),
-                    "RATATOSKR__DATA_EXPORT__BEARER_TOKENS",
-                    "must contain at least one owner-bound bearer credential",
                 ),
             ] {
                 if !present {
@@ -188,7 +105,7 @@ impl DataExportConfig {
             (
                 self.max_body_bytes,
                 1_024,
-                10 * 1024 * 1024 * 1024,
+                MAX_ARCHIVE_BYTES,
                 "RATATOSKR__DATA_EXPORT__MAX_BODY_BYTES",
             ),
             (
@@ -212,7 +129,7 @@ impl DataExportConfig {
             (
                 self.max_total_compressed_bytes,
                 1_024,
-                10 * 1024 * 1024 * 1024,
+                MAX_ARCHIVE_BYTES,
                 "RATATOSKR__DATA_EXPORT__MAX_TOTAL_COMPRESSED_BYTES",
             ),
             (
@@ -244,6 +161,12 @@ impl DataExportConfig {
                 1,
                 100,
                 "RATATOSKR__DATA_EXPORT__WORKER_BATCH_SIZE",
+            ),
+            (
+                u64::from(self.facts_per_hour),
+                1,
+                500,
+                "RATATOSKR__DATA_EXPORT__FACTS_PER_HOUR",
             ),
         ] {
             validate_range(value, minimum, maximum, key, violations);
@@ -291,11 +214,6 @@ impl DataExportConfig {
             "RATATOSKR__DATA_EXPORT__STAGING_ROOT" => {
                 self.staging_root = private_absolute_path(key, value, violations);
             }
-            "RATATOSKR__DATA_EXPORT__BEARER_TOKENS" => {
-                if let Err(rule) = self.set_bearer_tokens(value) {
-                    violations.push(refused(rule));
-                }
-            }
             "RATATOSKR__DATA_EXPORT__MAX_BODY_BYTES" => {
                 apply_positive(key, value, &mut self.max_body_bytes, violations);
             }
@@ -335,6 +253,9 @@ impl DataExportConfig {
             }
             "RATATOSKR__DATA_EXPORT__WORKER_BATCH_SIZE" => {
                 apply_positive(key, value, &mut self.worker_batch_size, violations);
+            }
+            "RATATOSKR__DATA_EXPORT__FACTS_PER_HOUR" => {
+                apply_positive(key, value, &mut self.facts_per_hour, violations);
             }
             _ => violations.push(refused("is not recognized")),
         }

@@ -8,7 +8,8 @@ Required tests:
 - Safe Data Export import: ZIP slip/absolute/backslash/duplicate/symlink/encrypted/unsupported/truncated
   inputs, exact count/size/ratio limits, 256-case property runs, deterministic parser output,
   unknown evidence, replay-safe reconciliation, exact completeness math, owner isolation, and
-  terminal restart behavior. A local 60-second libFuzzer harness is available under `fuzz/`.
+  terminal restart behavior. Both shapes of the saved posts, repaired text, ZIP64 and folder entries,
+  portions, one end for every operation, and a refusal over a real socket. A local 60-second libFuzzer harness is available under `fuzz/`.
 - Missing-data versus deletion semantics.
 - Closed deletion completeness inventory; cross-owner refusal; preview/apply fidelity; capture
   erasure; the end of an operation whose fact a removal deletes; idempotent outbox/audit replay and late Knowledge completion non-resurrection.

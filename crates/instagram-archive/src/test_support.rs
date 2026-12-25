@@ -183,3 +183,23 @@ impl TestDatabase {
         Ok(())
     }
 }
+
+/// A delivery of `archive` for `owner` under a new operation.
+///
+/// # Panics
+///
+/// Never in practice: a SHA-256 hex rendering always parses.
+#[must_use]
+#[expect(clippy::expect_used, reason = "a digest rendering always parses")]
+pub fn delivery(owner: Uuid, archive: &[u8]) -> crate::data_export::Delivery {
+    use sha2::Digest as _;
+    crate::data_export::Delivery {
+        owner,
+        operation_id: Uuid::now_v7(),
+        archive_sha256: ratatoskr_identifiers::DigestHex::parse(&crate::hex_encode(
+            &sha2::Sha256::digest(archive),
+        ))
+        .expect("a digest"),
+        byte_size: archive.len() as u64,
+    }
+}

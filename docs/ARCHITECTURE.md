@@ -81,6 +81,8 @@ instagram_archive.import_runs
 instagram_archive.import_run_transitions
 instagram_archive.export_records
 instagram_archive.export_completeness_reports
+instagram_archive.export_posts
+instagram_archive.export_operations
 instagram_archive.outbox
 instagram_archive.inbox
 ```
@@ -263,9 +265,9 @@ receive archive
 
 Parsers are selected by detected export structure and version. Unknown record variants are retained and reported; they are not silently ignored.
 
-The first registry entry is `instagram-saved-posts-json-v1` and recognizes exactly
-`your_instagram_activity/saved/saved_posts.json`. Changing that grammar adds another parser id; it
-does not reinterpret an existing run. Current compatibility evidence is synthetic/redacted only.
+The first registry entry is `instagram-saved-posts-json-v1`. It reads the file that ends with
+`saved/saved_posts.json`, in its older and its newer shape. A change of its grammar does not
+reinterpret an existing run. Current compatibility evidence is synthetic/redacted only.
 
 ### 10.4. Completeness
 
@@ -284,8 +286,9 @@ warnings
 Absence of a category in one export is not proof that provider data was deleted.
 
 Runs advance with compare-and-swap transitions `received -> inspected -> parsed -> reconciled`;
-`failed` is terminal. Reconciliation commits normalized revisions, owner-scoped SocialSource facts,
-the sorted set report, and the terminal transition atomically. The report compares distinct stable
+`failed` is terminal. Reconciliation commits normalized revisions, the owner-scoped posts that are due,
+the sorted set report, the end of the waiting operations, and the terminal transition atomically.
+The facts follow in portions. The report compares distinct stable
 export identities to owner captures as `matched`, `export_only`, `capture_only`, and
 `non_comparable`; counts are the exact list cardinalities. No gap mutates a capture, tombstone, or
 availability.
@@ -401,6 +404,7 @@ instagram_data_export_failure_total
 instagram_data_export_category_records_total
 instagram_data_export_warnings_total
 instagram_data_export_completeness_gap_count
+instagram_data_export_waiting_posts
 queue_lag_seconds
 ```
 

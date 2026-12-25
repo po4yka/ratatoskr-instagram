@@ -1,10 +1,9 @@
-//! Authenticated raw-first Instagram Data Export intake.
+//! Raw-first Instagram Data Export intake.
 
 use futures_util::Stream;
 use ratatoskr_identifiers::{
     BlobOwner, BlobRef, ContentDigest, DigestAlgorithm, DigestHex, MediaType,
 };
-use serde::Serialize;
 use sqlx::PgPool;
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -13,8 +12,12 @@ use crate::{DataExportConfig, Database, PersistenceError};
 
 mod archive;
 mod blob;
+mod directory;
+mod operations;
 mod parser;
+mod posts;
 mod reconcile;
+mod saved_posts;
 mod worker;
 
 use blob::{ArchiveStore, StoredArchive};
@@ -30,42 +33,27 @@ pub use parser::{
 pub use reconcile::CompletenessReport;
 pub use worker::{DataExportWorker, WorkerPass};
 
-/// Durable Data Export import state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ImportState {
-    /// Exact archive bytes and owner receipt are durable.
-    Received,
-    /// ZIP metadata and bounded entry reads passed inspection.
-    Inspected,
-    /// A supported versioned parser produced staging records.
-    Parsed,
-    /// Staging records and completeness evidence were reconciled atomically.
-    Reconciled,
-    /// One stage failed; the immutable raw archive remains retained.
-    Failed,
-}
+/// The failure class of a run whose stored evidence contradicts itself.
+const INCONSISTENT: &str = "import_inconsistent";
 
-impl ImportState {
-    fn parse(value: &str) -> Result<Self, ReceiptError> {
-        match value {
-            "received" => Ok(Self::Received),
-            "inspected" => Ok(Self::Inspected),
-            "parsed" => Ok(Self::Parsed),
-            "reconciled" => Ok(Self::Reconciled),
-            "failed" => Ok(Self::Failed),
-            _ => Err(ReceiptError::CorruptEvidence),
-        }
-    }
+/// One archive that Platform delivers for a user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Delivery {
+    /// The user who owns the archive.
+    pub owner: Uuid,
+    /// The Platform operation that waits for the end of the import.
+    pub operation_id: Uuid,
+    /// The digest that the bytes must have.
+    pub archive_sha256: DigestHex,
+    /// The size that the bytes must have.
+    pub byte_size: u64,
 }
 
 /// Durable evidence returned for a newly received or replayed archive.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExportReceipt {
     /// Stable import-run identity.
     pub run_id: Uuid,
-    /// Current durable state; receipt always begins at `received`.
-    pub state: ImportState,
     /// Typed immutable raw archive reference.
     pub archive: BlobRef,
 }
@@ -89,38 +77,24 @@ impl ReceiptOutcome {
     }
 }
 
-/// Owner-scoped status returned by the authenticated no-store endpoint.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ImportStatus {
-    /// Stable import-run identity.
-    pub run_id: Uuid,
-    /// Current durable state.
-    pub state: ImportState,
-    /// Typed immutable raw archive reference.
-    pub archive: BlobRef,
-    /// Detected export layout, once inspection establishes it.
-    pub detected_layout: Option<String>,
-    /// Exact versioned parser identifier, once selected.
-    pub parser_id: Option<String>,
-    /// Number of deterministic staged records processed.
-    pub records_processed: i64,
-    /// Number of typed warnings retained.
-    pub warning_count: i64,
-    /// Closed terminal failure class, without private details.
-    pub failure_class: Option<String>,
-    /// Completeness evidence after reconciliation.
-    pub completeness_report: Option<serde_json::Value>,
-}
-
 /// Raw storage or receipt persistence refusal.
 #[derive(Debug, thiserror::Error)]
 pub enum ReceiptError {
     /// The request-body stream failed before completion.
     #[error("archive body stream failed")]
     BodyStream,
-    /// The exact body grew past the configured byte ceiling.
-    #[error("archive body exceeds configured limit")]
+    /// The archive is larger than the service takes.
+    #[error("the archive exceeds the configured limit")]
     BodyLimit,
+    /// The bytes do not have the digest or the size that the delivery states.
+    #[error("the archive is not the one that the delivery states")]
+    ClaimMismatch,
+    /// The operation already delivered another archive.
+    #[error("the operation is bound to another archive")]
+    OperationConflict,
+    /// The end of an operation could not be queued.
+    #[error("the operation report could not be queued")]
+    Report(#[from] crate::publishing::PublishError),
     /// Protected raw storage could not durably preserve the bytes.
     #[error("immutable archive storage failed")]
     RawStorage,
@@ -168,6 +142,9 @@ impl ReceiptError {
         match self {
             Self::BodyStream => "body_stream",
             Self::BodyLimit => "body_limit",
+            Self::ClaimMismatch => "claim_mismatch",
+            Self::OperationConflict => "operation_conflict",
+            Self::Report(_) => "report",
             Self::RawStorage => "raw_storage",
             Self::ImmutableConflict => "immutable_conflict",
             Self::Persistence(_) => "persistence",
@@ -205,7 +182,14 @@ impl DataExportStore {
         })
     }
 
-    /// Streams, hashes, immutably stores, and durably receipts one archive.
+    /// The largest archive that this store takes.
+    #[must_use]
+    pub const fn max_archive_bytes(&self) -> u64 {
+        self.archives.max_body_bytes()
+    }
+
+    /// Streams, hashes, immutably stores, and durably receipts one archive, and binds the
+    /// operation to it in the same transaction.
     ///
     /// No database transaction remains open while request or filesystem I/O runs.
     ///
@@ -215,73 +199,15 @@ impl DataExportStore {
     /// persistence refusal.
     pub async fn receive<S, B, E>(
         &self,
-        user_ref: Uuid,
+        delivery: &Delivery,
         chunks: S,
     ) -> Result<ReceiptOutcome, ReceiptError>
     where
         S: Stream<Item = Result<B, E>>,
         B: AsRef<[u8]>,
     {
-        let stored = self.archives.store(chunks).await?;
-        self.persist_receipt(user_ref, stored).await
-    }
-
-    /// Loads one import only when the authenticated owner matches.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ReceiptError`] for persistence or inconsistent stored evidence.
-    pub async fn status(
-        &self,
-        user_ref: Uuid,
-        run_id: Uuid,
-    ) -> Result<Option<ImportStatus>, ReceiptError> {
-        type Row = (
-            String,
-            String,
-            Option<String>,
-            Option<String>,
-            i64,
-            i64,
-            Option<String>,
-            Option<serde_json::Value>,
-        );
-        let row: Option<Row> = sqlx::query_as(
-            "select r.state, s.archive_blob_ref, r.detected_layout, r.parser_id,
-                    r.records_processed, r.warning_count, r.failure_class,
-                    case when c.report_id is null then null else jsonb_build_object(
-                        'matched', c.matched, 'export_only', c.export_only,
-                        'capture_only', c.capture_only, 'non_comparable', c.non_comparable,
-                        'matched_count', c.matched_count,
-                        'export_only_count', c.export_only_count,
-                        'capture_only_count', c.capture_only_count,
-                        'non_comparable_count', c.non_comparable_count,
-                        'categories', c.categories, 'warnings', c.warnings,
-                        'authority_disclaimer', c.authority_disclaimer) end
-             from instagram_archive.import_runs r
-             join instagram_archive.export_snapshots s on s.snapshot_id = r.snapshot_id
-             left join instagram_archive.export_completeness_reports c on c.run_id = r.run_id
-             where r.run_id = $1 and r.user_ref = $2",
-        )
-        .bind(run_id)
-        .bind(user_ref)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(PersistenceError::Query)?;
-        row.map(|row| {
-            Ok(ImportStatus {
-                run_id,
-                state: ImportState::parse(&row.0)?,
-                archive: decode_blob_ref(&row.1)?,
-                detected_layout: row.2,
-                parser_id: row.3,
-                records_processed: row.4,
-                warning_count: row.5,
-                failure_class: row.6,
-                completeness_report: row.7,
-            })
-        })
-        .transpose()
+        let stored = self.archives.store(delivery, chunks).await?;
+        self.persist_receipt(delivery, stored).await
     }
 
     /// Inspects one received archive and advances its durable state.
@@ -317,11 +243,22 @@ impl DataExportStore {
             .map_err(|_| ReceiptError::RawStorage)?;
         match inspection {
             Ok(inventory) => {
-                self.finish_inspection(run_id, None).await?;
+                let mut transaction = self
+                    .pool
+                    .begin()
+                    .await
+                    .map_err(PersistenceError::Query)
+                    .map_err(ReceiptError::from)?;
+                advance(&mut transaction, run_id, "received", "inspected", None).await?;
+                transaction
+                    .commit()
+                    .await
+                    .map_err(PersistenceError::Query)
+                    .map_err(ReceiptError::from)?;
                 Ok(inventory)
             }
             Err(error) => {
-                self.finish_inspection(run_id, Some(error.class)).await?;
+                self.fail(run_id, "received", error.class.as_str()).await?;
                 Err(ImportError::Archive(error))
             }
         }
@@ -364,7 +301,7 @@ impl DataExportStore {
                 Ok(parsed)
             }
             Err(error) => {
-                self.fail_parse(run_id, error.class()).await?;
+                self.fail(run_id, "inspected", error.class()).await?;
                 Err(ImportError::Parser(error))
             }
         }
@@ -378,6 +315,20 @@ impl DataExportStore {
     /// Returns [`ImportError`] for persistence, contract, or state failures.
     pub async fn reconcile(&self, run_id: Uuid) -> Result<CompletenessReport, ImportError> {
         reconcile::reconcile(&self.pool, run_id).await
+    }
+
+    /// Queues the next portion of facts about imported posts: for every owner at most `per_hour`
+    /// in the hour that ends at `now`, the newest saved posts first. Returns how many it queued.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first [`ImportError`] after every owner had a turn.
+    pub async fn publish_portion(
+        &self,
+        per_hour: u32,
+        now: OffsetDateTime,
+    ) -> Result<u64, ImportError> {
+        posts::publish_due(&self.pool, per_hour, now).await
     }
 
     #[expect(
@@ -414,7 +365,7 @@ impl DataExportStore {
                     evidence_key: &evidence_key,
                     record_kind: "normalized",
                     category: "saved_posts",
-                    entry_path: parser::SAVED_POSTS_PATH,
+                    entry_path: &parsed.known_entry_path,
                     entry_digest: Some(decode_sha256(&record.semantic_digest)?),
                     entry_byte_size: json_byte_size(&payload)?,
                     provider_id: Some(&record.shortcode),
@@ -456,7 +407,7 @@ impl DataExportStore {
                     evidence_key: &record.evidence_key,
                     record_kind: "unknown_record",
                     category: "saved_posts",
-                    entry_path: parser::SAVED_POSTS_PATH,
+                    entry_path: &parsed.known_entry_path,
                     entry_digest: Some(decode_sha256(&record.semantic_digest)?),
                     entry_byte_size: json_byte_size(&payload)?,
                     provider_id: None,
@@ -477,7 +428,7 @@ impl DataExportStore {
                     evidence_key: &evidence_key,
                     record_kind: "warning",
                     category: "warning",
-                    entry_path: parser::SAVED_POSTS_PATH,
+                    entry_path: &parsed.known_entry_path,
                     entry_digest: None,
                     entry_byte_size: json_byte_size(&payload)?,
                     provider_id: None,
@@ -540,42 +491,23 @@ impl DataExportStore {
         Ok(())
     }
 
-    async fn fail_parse(&self, run_id: Uuid, failure_class: &str) -> Result<(), ImportError> {
-        let occurred_at = OffsetDateTime::now_utc();
+    /// Ends a run that is in `from` as failed, and reports the end to its operations.
+    async fn fail(&self, run_id: Uuid, from: &str, failure_class: &str) -> Result<(), ImportError> {
         let mut transaction = self
             .pool
             .begin()
             .await
             .map_err(PersistenceError::Query)
             .map_err(ReceiptError::from)?;
-        let updated = sqlx::query(
-            "update instagram_archive.import_runs
-             set state = 'failed', failure_class = $2, updated_at = $3, finished_at = $3
-             where run_id = $1 and state = 'inspected'",
+        advance(
+            &mut transaction,
+            run_id,
+            from,
+            "failed",
+            Some(failure_class),
         )
-        .bind(run_id)
-        .bind(failure_class)
-        .bind(occurred_at)
-        .execute(&mut *transaction)
-        .await
-        .map_err(PersistenceError::Query)
-        .map_err(ReceiptError::from)?;
-        if updated.rows_affected() != 1 {
-            return Err(ImportError::StateConflict);
-        }
-        sqlx::query(
-            "insert into instagram_archive.import_run_transitions
-             (transition_id, run_id, ordinal, from_state, to_state, failure_class, occurred_at)
-             values ($1, $2, 3, 'inspected', 'failed', $3, $4)",
-        )
-        .bind(Uuid::now_v7())
-        .bind(run_id)
-        .bind(failure_class)
-        .bind(occurred_at)
-        .execute(&mut *transaction)
-        .await
-        .map_err(PersistenceError::Query)
-        .map_err(ReceiptError::from)?;
+        .await?;
+        operations::finish(&mut transaction, run_id).await?;
         transaction
             .commit()
             .await
@@ -584,66 +516,25 @@ impl DataExportStore {
         Ok(())
     }
 
-    async fn finish_inspection(
-        &self,
-        run_id: Uuid,
-        failure: Option<ArchiveFailureClass>,
-    ) -> Result<(), ImportError> {
-        let occurred_at = OffsetDateTime::now_utc();
-        let mut transaction = self
-            .pool
-            .begin()
-            .await
-            .map_err(PersistenceError::Query)
-            .map_err(ReceiptError::from)?;
-        let (to_state, failure_class, finished_at) = match failure {
-            Some(class) => ("failed", Some(class.as_str()), Some(occurred_at)),
-            None => ("inspected", None, None),
-        };
-        let updated = sqlx::query(
-            "update instagram_archive.import_runs
-             set state = $2, failure_class = $3, updated_at = $4, finished_at = $5
-             where run_id = $1 and state = 'received'",
-        )
-        .bind(run_id)
-        .bind(to_state)
-        .bind(failure_class)
-        .bind(occurred_at)
-        .bind(finished_at)
-        .execute(&mut *transaction)
-        .await
-        .map_err(PersistenceError::Query)
-        .map_err(ReceiptError::from)?;
-        if updated.rows_affected() != 1 {
-            return Err(ImportError::StateConflict);
-        }
-        sqlx::query(
-            "insert into instagram_archive.import_run_transitions
-             (transition_id, run_id, ordinal, from_state, to_state, failure_class, occurred_at)
-             values ($1, $2, 2, 'received', $3, $4, $5)",
-        )
-        .bind(Uuid::now_v7())
-        .bind(run_id)
-        .bind(to_state)
-        .bind(failure_class)
-        .bind(occurred_at)
-        .execute(&mut *transaction)
-        .await
-        .map_err(PersistenceError::Query)
-        .map_err(ReceiptError::from)?;
-        transaction
-            .commit()
-            .await
-            .map_err(PersistenceError::Query)
-            .map_err(ReceiptError::from)?;
-        Ok(())
+    /// Ends a run that no later pass can finish.
+    async fn give_up(&self, run_id: Uuid) -> Result<(), ImportError> {
+        let state: Option<String> =
+            sqlx::query_scalar("select state from instagram_archive.import_runs where run_id = $1")
+                .bind(run_id)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(PersistenceError::Query)
+                .map_err(ReceiptError::from)?;
+        let state = state.ok_or(ImportError::StateConflict)?;
+        self.fail(run_id, &state, INCONSISTENT).await
     }
 
     async fn persist_receipt(
         &self,
-        user_ref: Uuid,
+        delivery: &Delivery,
         stored: StoredArchive,
     ) -> Result<ReceiptOutcome, ReceiptError> {
+        let user_ref = delivery.owner;
         let received_at = OffsetDateTime::now_utc();
         let snapshot_id = Uuid::now_v7();
         let archive_ref =
@@ -692,38 +583,85 @@ impl DataExportStore {
             .map_err(PersistenceError::Query)?;
             ReceiptOutcome::Created(ExportReceipt {
                 run_id,
-                state: ImportState::Received,
                 archive: stored.blob_ref,
             })
         } else {
-            let row: Option<(Uuid, String, String)> = sqlx::query_as(
-                "select r.run_id, r.state, s.archive_blob_ref
+            let row: Option<(Uuid, String)> = sqlx::query_as(
+                "select r.run_id, s.archive_blob_ref
                  from instagram_archive.export_snapshots s
                  join instagram_archive.import_runs r on r.snapshot_id = s.snapshot_id
-                 where s.user_ref = $1 and s.archive_hash = $2",
+                 where s.user_ref = $1 and s.archive_hash = $2 for update of r",
             )
             .bind(user_ref)
             .bind(&stored.digest)
             .fetch_optional(&mut *transaction)
             .await
             .map_err(PersistenceError::Query)?;
-            let (run_id, state, stored_ref) = row.ok_or(ReceiptError::CorruptEvidence)?;
+            let (run_id, stored_ref) = row.ok_or(ReceiptError::CorruptEvidence)?;
             let existing = decode_blob_ref(&stored_ref)?;
             if existing != stored.blob_ref {
                 return Err(ReceiptError::CorruptEvidence);
             }
             ReceiptOutcome::Replayed(ExportReceipt {
                 run_id,
-                state: ImportState::parse(&state)?,
                 archive: existing,
             })
         };
+        let run_id = outcome.receipt().run_id;
+        operations::bind(&mut transaction, run_id, delivery).await?;
+        operations::finish(&mut transaction, run_id).await?;
         transaction
             .commit()
             .await
             .map_err(PersistenceError::Query)?;
         Ok(outcome)
     }
+}
+
+/// Moves a run from one state to the next, with the evidence of the step.
+async fn advance(
+    transaction: &mut sqlx::PgConnection,
+    run_id: Uuid,
+    from: &str,
+    to: &str,
+    failure_class: Option<&str>,
+) -> Result<(), ImportError> {
+    let occurred_at = OffsetDateTime::now_utc();
+    let updated = sqlx::query(
+        "update instagram_archive.import_runs
+         set state = $3, failure_class = $4, updated_at = $5,
+             finished_at = case when $3 = 'failed' then $5 end
+         where run_id = $1 and state = $2",
+    )
+    .bind(run_id)
+    .bind(from)
+    .bind(to)
+    .bind(failure_class)
+    .bind(occurred_at)
+    .execute(&mut *transaction)
+    .await
+    .map_err(PersistenceError::Query)
+    .map_err(ReceiptError::from)?;
+    if updated.rows_affected() != 1 {
+        return Err(ImportError::StateConflict);
+    }
+    sqlx::query(
+        "insert into instagram_archive.import_run_transitions
+         (transition_id, run_id, ordinal, from_state, to_state, failure_class, occurred_at)
+         select $1, $2, max(ordinal) + 1, $3, $4, $5, $6
+         from instagram_archive.import_run_transitions where run_id = $2",
+    )
+    .bind(Uuid::now_v7())
+    .bind(run_id)
+    .bind(from)
+    .bind(to)
+    .bind(failure_class)
+    .bind(occurred_at)
+    .execute(transaction)
+    .await
+    .map_err(PersistenceError::Query)
+    .map_err(ReceiptError::from)?;
+    Ok(())
 }
 
 fn decode_blob_ref(value: &str) -> Result<BlobRef, ReceiptError> {

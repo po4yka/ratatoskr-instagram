@@ -17,7 +17,7 @@ What a user can read from the archive: their captured and imported posts, and th
 | `GET /v1/instagram/data-exports` | A list of data exports, newest `received_at` first | [data-exports.json](../examples/read-routes/data-exports.json) |
 | `GET /v1/instagram/data-exports/{data_export_id}` | One data export | [data-export.json](../examples/read-routes/data-export.json) |
 
-- Nothing else answers below the prefix. Another path is `404` and another method on a route is `405`. The commands of the listener (`/v1/data-exports`) are outside the prefix, so Edge does not reach them through it.
+- Nothing else answers below the prefix. Another path is `404` and another method on a route is `405`. The receipt of a data export (`POST /v1/data-exports`, `GET /v1/capabilities`) is outside the prefix ([data-export-import.md](data-export-import.md)).
 - Every answer has `Cache-Control: no-store`.
 - A time is a contract `WireTimestamp`: RFC 3339 in UTC with `Z`.
 - Each example is the answer of the real handler to synthetic rows. A test fails when a file and the handler differ.
@@ -44,7 +44,7 @@ What a user can read from the archive: their captured and imported posts, and th
 | `acquisition` | `method` and `saved_authority` as the published facts carry them, and `data_export_id`, the first export that named the post, or `null` |
 | `availability` | `state` and `observed_at`. `available` with the time of the current text when the owner captured one, because the page showed the post then. `unknown` and `null` otherwise. Nobody asks Instagram about the post later |
 
-- The text of a post is the current text that the owner captured with the browser extension ([capture-intake.md](capture-intake.md)), as they sent it. A saved link without one has `null`, and an export names no text of a saved post.
+- The text of a post is the current text that the owner captured with the browser extension ([capture-intake.md](capture-intake.md)), as they sent it. The text of an imported post is the caption that an export of the owner holds ([data-export-import.md](data-export-import.md)). A saved link without a text and an export without a readable caption have `null`.
 - `method` of a capture is `browser_extension` when its text is known, as in the published facts.
 - `saved_authority` is `explicit_user_capture` or `export_observation`. Neither says that the post is in the native Saved list of Instagram now. No member says so, because Instagram offers no interface that reads that list.
 - A capture and an export are separate proofs with separate facts. A post that the user captured and also imported is two items with two `source_id` values.

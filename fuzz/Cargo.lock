@@ -1239,7 +1239,7 @@ dependencies = [
 [[package]]
 name = "ratatoskr-ai-archive-contracts"
 version = "0.1.0"
-source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=94c5c0b231f3580640a02ecfa9d15b84ae1d0568#94c5c0b231f3580640a02ecfa9d15b84ae1d0568"
+source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=07e556c54b702f70137860d53cacd18e63926edc#07e556c54b702f70137860d53cacd18e63926edc"
 dependencies = [
  "hex",
  "ratatoskr-error-contracts",
@@ -1256,7 +1256,7 @@ dependencies = [
 [[package]]
 name = "ratatoskr-error-contracts"
 version = "0.1.0"
-source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=94c5c0b231f3580640a02ecfa9d15b84ae1d0568#94c5c0b231f3580640a02ecfa9d15b84ae1d0568"
+source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=07e556c54b702f70137860d53cacd18e63926edc#07e556c54b702f70137860d53cacd18e63926edc"
 dependencies = [
  "jiff",
  "ratatoskr-identifiers",
@@ -1271,7 +1271,7 @@ dependencies = [
 [[package]]
 name = "ratatoskr-event-envelope"
 version = "0.1.0"
-source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=94c5c0b231f3580640a02ecfa9d15b84ae1d0568#94c5c0b231f3580640a02ecfa9d15b84ae1d0568"
+source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=07e556c54b702f70137860d53cacd18e63926edc#07e556c54b702f70137860d53cacd18e63926edc"
 dependencies = [
  "jiff",
  "ratatoskr-identifiers",
@@ -1286,7 +1286,7 @@ dependencies = [
 [[package]]
 name = "ratatoskr-identifiers"
 version = "0.1.0"
-source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=94c5c0b231f3580640a02ecfa9d15b84ae1d0568#94c5c0b231f3580640a02ecfa9d15b84ae1d0568"
+source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=07e556c54b702f70137860d53cacd18e63926edc#07e556c54b702f70137860d53cacd18e63926edc"
 dependencies = [
  "jiff",
  "regex",
@@ -1336,7 +1336,7 @@ dependencies = [
 [[package]]
 name = "ratatoskr-operation-contracts"
 version = "0.1.0"
-source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=94c5c0b231f3580640a02ecfa9d15b84ae1d0568#94c5c0b231f3580640a02ecfa9d15b84ae1d0568"
+source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=07e556c54b702f70137860d53cacd18e63926edc#07e556c54b702f70137860d53cacd18e63926edc"
 dependencies = [
  "jiff",
  "ratatoskr-ai-archive-contracts",
@@ -1354,7 +1354,7 @@ dependencies = [
 [[package]]
 name = "ratatoskr-service-runtime"
 version = "0.1.0"
-source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=94c5c0b231f3580640a02ecfa9d15b84ae1d0568#94c5c0b231f3580640a02ecfa9d15b84ae1d0568"
+source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=07e556c54b702f70137860d53cacd18e63926edc#07e556c54b702f70137860d53cacd18e63926edc"
 dependencies = [
  "async-nats",
  "futures-util",
@@ -1374,8 +1374,9 @@ dependencies = [
 [[package]]
 name = "ratatoskr-social-contracts"
 version = "0.1.0"
-source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=94c5c0b231f3580640a02ecfa9d15b84ae1d0568#94c5c0b231f3580640a02ecfa9d15b84ae1d0568"
+source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=07e556c54b702f70137860d53cacd18e63926edc#07e556c54b702f70137860d53cacd18e63926edc"
 dependencies = [
+ "ratatoskr-ai-archive-contracts",
  "ratatoskr-error-contracts",
  "ratatoskr-event-envelope",
  "ratatoskr-identifiers",

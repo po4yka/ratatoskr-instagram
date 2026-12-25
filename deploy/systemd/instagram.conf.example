@@ -14,3 +14,9 @@ RATATOSKR__BUS__NKEY_SEED_PATH=/etc/ratatoskr/instagram.nkey
 # A social.source.removed.v1 fact is kept and published again until Knowledge acknowledges it, because the events stream drops its oldest messages after 7 days or at 1 GiB. The first repeat is sent RESEND_AFTER_SECONDS after the original (30 to 86400), and each later wait doubles up to RESEND_CAP_SECONDS (at least RESEND_AFTER_SECONDS, at most 604800). The stream collapses a repeated message id inside its 120 second duplicate window, so a delay below 120 only changes the log; the default 600 is deliberate and 30 exists for tests.
 RATATOSKR__TOMBSTONE__RESEND_AFTER_SECONDS=600
 RATATOSKR__TOMBSTONE__RESEND_CAP_SECONDS=21600
+
+# The Data Export lane. Without it the service refuses an archive and Platform offers no upload. Both roots belong to the service alone (0700) and stay under the one directory that the unit can write; the archives stay in BLOB_ROOT. FACTS_PER_HOUR limits what one user's import sends to the paid analysis of Knowledge.
+#RATATOSKR__DATA_EXPORT__ENABLED=true
+#RATATOSKR__DATA_EXPORT__BLOB_ROOT=/mnt/nvme/ratatoskr/blobs/ratatoskr-instagram/objects
+#RATATOSKR__DATA_EXPORT__STAGING_ROOT=/mnt/nvme/ratatoskr/blobs/ratatoskr-instagram/staging
+#RATATOSKR__DATA_EXPORT__FACTS_PER_HOUR=20

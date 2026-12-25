@@ -1,18 +1,17 @@
-//! Versioned deterministic parser for one explicit Instagram export shape.
+//! Versioned deterministic parser for the saved posts of an Instagram export.
 
 use std::path::Path;
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
-use time::OffsetDateTime;
-
-use crate::permalink;
 
 use super::archive;
+use super::saved_posts::{self, Caption};
 use super::{ArchiveError, ArchiveInventory, ArchiveLimits, inspect_archive, read_archive_entry};
 
-pub(super) const SAVED_POSTS_PATH: &str = "your_instagram_activity/saved/saved_posts.json";
+/// The end of the path of the one file that this parser reads. The folders above it vary.
+const SAVED_POSTS: &str = "saved/saved_posts.json";
 const DETECTED_LAYOUT: &str = "instagram-json-saved-posts";
 
 /// Exact identifier persisted with output from the first supported parser.
@@ -27,6 +26,9 @@ pub struct ParsedExportRecord {
     pub canonical_url: String,
     /// Optional bounded display author supplied by the export.
     pub display_author: Option<String>,
+    /// The caption, when the export holds a usable one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
     /// Provider-export observation timestamp in Unix seconds.
     pub observed_at_unix: i64,
     /// Acquisition method fixed by this adapter.
@@ -59,7 +61,7 @@ pub struct UnknownExportRecord {
     pub evidence_key: String,
     /// SHA-256 of canonical JSON value bytes.
     pub semantic_digest: String,
-    /// Exact bounded JSON value retained for a future parser version.
+    /// The JSON value, retained for a future parser version. A NUL character is replaced.
     pub raw: Value,
 }
 
@@ -77,6 +79,8 @@ pub struct ParserWarning {
 pub struct ParsedExport {
     /// Exact parser implementation identifier.
     pub parser_id: &'static str,
+    /// Path of the recognized file in the archive.
+    pub known_entry_path: String,
     /// Exact detected provider layout identifier.
     pub detected_layout: &'static str,
     /// Normalized records sorted by stable identity.
@@ -99,7 +103,16 @@ pub enum ParserError {
     /// Archive safety validation or bounded entry read failed.
     #[error("archive safety refusal")]
     Archive(#[from] ArchiveError),
-    /// The one explicit saved-post layout was absent.
+    /// The export was made as HTML.
+    #[error("the export is HTML")]
+    HtmlFormat,
+    /// The archive holds no file of saved posts, for example one part of several.
+    #[error("the archive holds no saved posts")]
+    SavedPostsMissing,
+    /// The archive holds more than one file of saved posts.
+    #[error("the archive holds several exports")]
+    SeveralExports,
+    /// The file of saved posts has an unknown form.
     #[error("unsupported Instagram export layout")]
     UnsupportedLayout,
     /// The recognized bounded JSON section was malformed.
@@ -113,116 +126,169 @@ impl ParserError {
     pub const fn class(&self) -> &'static str {
         match self {
             Self::Archive(_) => "parser_archive_refused",
+            Self::HtmlFormat => "parser_html_format",
+            Self::SavedPostsMissing => "parser_saved_posts_missing",
+            Self::SeveralExports => "parser_several_exports",
             Self::UnsupportedLayout => "parser_unsupported_layout",
             Self::InvalidJson => "parser_invalid_json",
         }
     }
 }
 
-/// Parses the exact supported saved-post export shape.
+/// Parses the saved posts of an export.
 ///
 /// # Errors
 ///
-/// Returns [`ParserError`] for unsafe archive input, unsupported layout, or
-/// malformed recognized JSON.
+/// Returns [`ParserError`] for unsafe archive input, an archive without one readable file of saved
+/// posts, or malformed JSON in it.
 pub fn parse_export(bytes: &[u8], limits: ArchiveLimits) -> Result<ParsedExport, ParserError> {
     let inventory = inspect_archive(bytes, limits)?;
-    let json = read_archive_entry(bytes, SAVED_POSTS_PATH, limits)
-        .map_err(|error| missing_or_archive(&inventory, error))?;
-    parse_saved_posts(&json, inventory)
+    let path = saved_posts_path(&inventory)?;
+    let json = read_archive_entry(bytes, &path, limits)?;
+    parse_saved_posts(&json, path, inventory)
 }
 
 pub(super) fn parse_file(path: &Path, limits: ArchiveLimits) -> Result<ParsedExport, ParserError> {
     let inventory = archive::inspect_file(path, limits)?;
-    let json = archive::read_file_entry(path, SAVED_POSTS_PATH, limits)
-        .map_err(|error| missing_or_archive(&inventory, error))?;
-    parse_saved_posts(&json, inventory)
+    let entry_path = saved_posts_path(&inventory)?;
+    let json = archive::read_file_entry(path, &entry_path, limits)?;
+    parse_saved_posts(&json, entry_path, inventory)
 }
 
-fn missing_or_archive(inventory: &ArchiveInventory, error: ArchiveError) -> ParserError {
-    if inventory
-        .entries
-        .iter()
-        .any(|entry| entry.path == SAVED_POSTS_PATH)
-    {
-        ParserError::Archive(error)
-    } else {
-        ParserError::UnsupportedLayout
-    }
-}
-
-#[expect(
-    clippy::too_many_lines,
-    reason = "one pure parser function keeps the exact admitted grammar and unknown retention visible"
-)]
-fn parse_saved_posts(
-    bytes: &[u8],
-    inventory: ArchiveInventory,
-) -> Result<ParsedExport, ParserError> {
-    let Value::Object(mut root) =
-        serde_json::from_slice(bytes).map_err(|_| ParserError::InvalidJson)?
-    else {
-        return Err(ParserError::InvalidJson);
+fn saved_posts_path(inventory: &ArchiveInventory) -> Result<String, ParserError> {
+    let ends_with = |path: &str, end: &str| {
+        path.strip_suffix(end)
+            .is_some_and(|folders| folders.is_empty() || folders.ends_with('/'))
     };
-    let saved = root
-        .remove("saved_saved_media")
-        .ok_or(ParserError::UnsupportedLayout)?;
-    let Value::Array(saved) = saved else {
-        return Err(ParserError::InvalidJson);
-    };
-    let mut records = Vec::new();
-    let mut pending_unknown = Vec::new();
-    let mut warnings = Vec::new();
-    for value in saved {
-        let Ok(wire): Result<SavedMedia, _> = serde_json::from_value(value.clone()) else {
-            pending_unknown.push(("unknown_saved_record", value));
-            continue;
-        };
-        let Ok(canonical) = permalink::canonicalize(&wire.string_map_data.saved_on.href) else {
-            pending_unknown.push(("invalid_saved_permalink", value));
-            continue;
-        };
-        if OffsetDateTime::from_unix_timestamp(wire.string_map_data.saved_on.timestamp).is_err() {
-            pending_unknown.push(("invalid_observation_timestamp", value));
-            continue;
+    let paths = || inventory.entries.iter().map(|entry| entry.path.as_str());
+    let mut found = paths().filter(|path| ends_with(path, SAVED_POSTS));
+    match (found.next(), found.next()) {
+        (Some(path), None) => Ok(path.to_owned()),
+        (Some(_), Some(_)) => Err(ParserError::SeveralExports),
+        (None, _) => {
+            let has = |extension: &str| {
+                paths().any(|path| {
+                    Path::new(path)
+                        .extension()
+                        .is_some_and(|found| found.eq_ignore_ascii_case(extension))
+                })
+            };
+            let html = paths().any(|path| ends_with(path, "saved/saved_posts.html"))
+                || (has("html") && !has("json"));
+            Err(if html {
+                ParserError::HtmlFormat
+            } else {
+                ParserError::SavedPostsMissing
+            })
         }
-        let display_author = bounded_display_author(&wire.title);
-        let digest_input = SemanticRecord {
-            shortcode: &canonical.shortcode,
-            canonical_url: &canonical.url,
-            display_author: display_author.as_deref(),
-            observed_at_unix: wire.string_map_data.saved_on.timestamp,
-            acquisition_method: "data_export",
-            saved_authority: "export_observation",
-        };
-        let semantic_digest = digest_json(&digest_input)?;
-        records.push(ParsedExportRecord {
-            shortcode: canonical.shortcode,
-            canonical_url: canonical.url,
-            display_author,
-            observed_at_unix: wire.string_map_data.saved_on.timestamp,
-            acquisition_method: "data_export",
-            saved_authority: "export_observation",
-            semantic_digest,
-        });
     }
-    records.sort_by(|left, right| {
+}
+
+/// What the entries of the file gave, before the archive sections join.
+#[derive(Default)]
+struct Entries {
+    records: Vec<ParsedExportRecord>,
+    unknown: Vec<(&'static str, Value)>,
+    warnings: Vec<ParserWarning>,
+}
+
+fn read_entries(bytes: &[u8]) -> Result<Entries, ParserError> {
+    let root: Value = serde_json::from_slice(bytes).map_err(|_| ParserError::InvalidJson)?;
+    let (saved, others) = match root {
+        Value::Array(saved) => (saved, serde_json::Map::new()),
+        Value::Object(mut root) => match root.remove("saved_saved_media") {
+            Some(Value::Array(saved)) => (saved, root),
+            Some(_) => return Err(ParserError::InvalidJson),
+            None => return Err(ParserError::UnsupportedLayout),
+        },
+        _ => return Err(ParserError::UnsupportedLayout),
+    };
+    let mut entries = Entries::default();
+    let (mut unknown_label, mut unusable) = (false, false);
+    for value in saved {
+        match saved_posts::read(&value) {
+            Ok(post) => {
+                unknown_label |= post.caption == Caption::UnknownLabel;
+                unusable |= post.caption == Caption::Unusable;
+                entries.records.push(normalize(post)?);
+            }
+            Err(code) => entries.unknown.push((code, value)),
+        }
+    }
+    for (found, code) in [
+        (unknown_label, "caption_label_unknown"),
+        (unusable, "caption_unusable"),
+    ] {
+        if found {
+            entries.warnings.push(ParserWarning {
+                code,
+                evidence_key: "saved_posts".to_owned(),
+            });
+        }
+    }
+    // One record for each post: the newest entry, and of equal times the one with a text.
+    entries.records.sort_by(|left, right| {
         left.shortcode
             .cmp(&right.shortcode)
+            .then_with(|| right.observed_at_unix.cmp(&left.observed_at_unix))
+            .then_with(|| right.text.is_some().cmp(&left.text.is_some()))
             .then_with(|| left.semantic_digest.cmp(&right.semantic_digest))
     });
-    for (field, value) in root {
-        let mut raw = serde_json::Map::new();
-        raw.insert(field, value);
-        pending_unknown.push(("unknown_saved_section_field", Value::Object(raw)));
-    }
-    let mut pending_unknown = pending_unknown
+    entries
+        .records
+        .dedup_by(|later, kept| later.shortcode == kept.shortcode);
+    entries
+        .unknown
+        .extend(others.into_iter().map(|(field, value)| {
+            let raw = serde_json::Map::from_iter([(field, value)]);
+            ("unknown_saved_section_field", Value::Object(raw))
+        }));
+    Ok(entries)
+}
+
+fn normalize(post: saved_posts::SavedPost) -> Result<ParsedExportRecord, ParserError> {
+    let text = match post.caption {
+        Caption::Known(text) => Some(text),
+        Caption::Absent | Caption::UnknownLabel | Caption::Unusable => None,
+    };
+    let semantic_digest = digest_json(&SemanticRecord {
+        shortcode: &post.permalink.shortcode,
+        canonical_url: &post.permalink.url,
+        display_author: post.author.as_deref(),
+        text: text.as_deref(),
+        observed_at_unix: post.saved_at_unix,
+        acquisition_method: "data_export",
+        saved_authority: "export_observation",
+    })?;
+    Ok(ParsedExportRecord {
+        shortcode: post.permalink.shortcode,
+        canonical_url: post.permalink.url,
+        display_author: post.author,
+        text,
+        observed_at_unix: post.saved_at_unix,
+        acquisition_method: "data_export",
+        saved_authority: "export_observation",
+        semantic_digest,
+    })
+}
+
+fn parse_saved_posts(
+    bytes: &[u8],
+    known_entry_path: String,
+    inventory: ArchiveInventory,
+) -> Result<ParsedExport, ParserError> {
+    let Entries {
+        records,
+        unknown,
+        mut warnings,
+    } = read_entries(bytes)?;
+    let mut unknown = unknown
         .into_iter()
-        .map(|(code, raw)| Ok((code, digest_json(&raw)?, raw)))
+        .map(|(code, raw)| Ok((code, digest_json(&raw)?, saved_posts::storable(&raw))))
         .collect::<Result<Vec<_>, ParserError>>()?;
-    pending_unknown.sort_by(|left, right| left.1.cmp(&right.1));
-    let mut unknown_records = Vec::with_capacity(pending_unknown.len());
-    for (ordinal, (code, semantic_digest, raw)) in pending_unknown.into_iter().enumerate() {
+    unknown.sort_by(|left, right| left.1.cmp(&right.1));
+    let mut unknown_records = Vec::with_capacity(unknown.len());
+    for (ordinal, (code, semantic_digest, raw)) in unknown.into_iter().enumerate() {
         let evidence_key = format!("unknown_record:{semantic_digest}:{ordinal}");
         warnings.push(ParserWarning {
             code,
@@ -237,7 +303,7 @@ fn parse_saved_posts(
     let mut unknown_entries = inventory
         .entries
         .into_iter()
-        .filter(|entry| entry.path != SAVED_POSTS_PATH)
+        .filter(|entry| entry.path != known_entry_path)
         .map(|entry| {
             let media_reference = media_reference_path(&entry.path);
             UnknownExportEntry {
@@ -275,6 +341,7 @@ fn parse_saved_posts(
     let known_entry_digest = digest_json(&(&records, &unknown_records))?;
     Ok(ParsedExport {
         parser_id: DATA_EXPORT_PARSER_ID,
+        known_entry_path,
         detected_layout: DETECTED_LAYOUT,
         records,
         categories: vec!["saved_posts".to_owned()],
@@ -283,12 +350,6 @@ fn parse_saved_posts(
         warnings,
         known_entry_digest,
     })
-}
-
-fn bounded_display_author(value: &str) -> Option<String> {
-    let trimmed = value.trim();
-    (!trimmed.is_empty() && trimmed.len() <= 256 && !trimmed.chars().any(char::is_control))
-        .then(|| trimmed.to_owned())
 }
 
 fn media_reference_path(path: &str) -> bool {
@@ -315,32 +376,12 @@ fn digest_json<T: Serialize>(value: &T) -> Result<String, ParserError> {
     Ok(output)
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SavedMedia {
-    title: String,
-    string_map_data: SavedStringMap,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SavedStringMap {
-    #[serde(rename = "Saved on")]
-    saved_on: SavedOn,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SavedOn {
-    href: String,
-    timestamp: i64,
-}
-
 #[derive(Serialize)]
 struct SemanticRecord<'a> {
     shortcode: &'a str,
     canonical_url: &'a str,
     display_author: Option<&'a str>,
+    text: Option<&'a str>,
     observed_at_unix: i64,
     acquisition_method: &'static str,
     saved_authority: &'static str,

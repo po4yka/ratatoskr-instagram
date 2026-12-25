@@ -1,8 +1,8 @@
 # Ratatoskr Instagram
 
-`ratatoskr-instagram` is the Instagram capture and import bounded context for Ratatoskr. The product offers two things: capture of a post or reel, by its link or with the text that the browser extension reads from the page, and import of an Instagram Data Export. The service connects no Instagram account and sends no request to Instagram or Meta. No route of Platform leads to the upload of a Data Export yet, so a user cannot import one today.
+`ratatoskr-instagram` is the Instagram capture and import bounded context for Ratatoskr. The product offers two things: capture of a post or reel, by its link or with the text that the browser extension reads from the page, and import of an Instagram Data Export. The service connects no Instagram account and sends no request to Instagram or Meta. A user uploads the Data Export through Platform, which offers the upload while this service has the lane enabled.
 
-> **Status:** the implementation plan is complete. Privacy deletion is a tested library capability that the service does not start yet. Parser reprocessing mutation through the operator CLI is disabled by default and requires a finite reviewed budget. Data Export accepts owner-authenticated ZIP uploads, preserves the exact archive through a BlobRef, advances a durable bounded import worker, and returns an owner-scoped completeness report. Its first parser and reprocessing reports are proved against synthetic/redacted fixtures only; compatibility with a real owner export is not yet verified.
+> **Status:** the implementation plan is complete. Privacy deletion is a tested library capability that the service does not start yet. Parser reprocessing mutation through the operator CLI is disabled by default and requires a finite reviewed budget. Data Export takes the ZIP file that Platform delivers, preserves the exact archive through a BlobRef, advances a durable bounded import worker, and returns an owner-scoped completeness report. Its parser and reprocessing reports are proved against synthetic fixtures only; compatibility with a real owner export is not yet verified.
 
 > [!IMPORTANT]
 > **Ratatoskr is in development.** No database holds data that has to survive a schema change.
@@ -86,6 +86,8 @@ import_runs
 import_run_transitions
 export_records
 export_completeness_reports
+export_posts
+export_operations
 outbox
 inbox
 deletion_operations
@@ -200,25 +202,29 @@ Import flow:
 
 The importer never claims that a particular export contains a complete Saved list unless the detected provider schema explicitly supports and validates that conclusion.
 
-The implemented upload is `POST /v1/data-exports` with `Content-Type: application/zip` and exactly
-one configured bearer credential. A new immutable receipt returns `202 Accepted`; an exact
-same-owner replay returns `200 OK`. `GET /v1/data-exports/{run_id}` returns only that owner's
-no-store state/report, and another owner receives the same `404` as an unknown run. States are
-`received -> inspected -> parsed -> reconciled`; `failed` is terminal and retains the raw archive.
+Platform takes the upload of the user, and its Edge delivers the ZIP file to `POST /v1/data-exports` with
+the user, the operation, the digest and the size in headers. The route takes no credential, and the
+listener is loopback only. The service stores the exact bytes, answers `202`, and reports the end of the
+operation when the import ends. States are `received -> inspected -> parsed -> reconciled`; `failed` is
+terminal and retains the raw archive. [`docs/specs/data-export-import.md`](docs/specs/data-export-import.md)
+describes the receipt, the failures and the limits.
 
-Enable the lane only with `RATATOSKR__DATA_EXPORT__ENABLED=true`, absolute disjoint private
-`BLOB_ROOT`/`STAGING_ROOT`, and `BEARER_TOKENS` entries formatted as
-`owner-uuid:opaque-token`. Defaults cap the body/compressed archive at 5 GiB, entries at 20,000,
+Enable the lane only with `RATATOSKR__DATA_EXPORT__ENABLED=true` and absolute disjoint private
+`BLOB_ROOT`/`STAGING_ROOT`. Defaults cap the archive at 512 MiB, entries at 20,000,
 path bytes/depth at 1,024/12, total decompressed bytes at 20 GiB, one entry at 64 MiB, ratio at
 200, and the worker at four runs per one-second pass. Every value has a finite validation ceiling.
-Tokens are hashed in memory and redacted; raw archive retention/access follows the private
-Instagram blob-root policy.
+Raw archive retention/access follows the private Instagram blob-root policy.
 
-The only parser id is `instagram-saved-posts-json-v1`, recognizing exactly
-`your_instagram_activity/saved/saved_posts.json`. Unknown entries/records remain archive-linked
+The only parser id is `instagram-saved-posts-json-v1`. It reads `saved/saved_posts.json` in its older
+shape, which has no captions, and in the one of 2026, which has them. A caption is read only under the
+label `Caption`, so an account in another language gets its posts without texts, and a warning.
+Collections are not read. Unknown entries/records remain archive-linked
 evidence with warnings. The report lists sorted `matched`, `export_only`, `capture_only`, and
 `non_comparable` sets whose counts equal their cardinalities. It does not auto-fill or delete gaps,
 prove complete account history/native Saved membership, or archive referenced media separately.
+
+The posts are readable at once. Their facts go to Knowledge in portions of at most 20 an hour for one
+owner (`RATATOSKR__DATA_EXPORT__FACTS_PER_HOUR`), the newest saved posts first.
 
 ## Read routes
 
@@ -275,6 +281,7 @@ instagram_data_export_completeness_gap_count
 instagram_data_export_failure_total
 instagram_data_export_stage_duration_seconds
 instagram_data_export_stage_total
+instagram_data_export_waiting_posts
 instagram_data_export_warnings_total
 instagram_deletion_operations_total
 instagram_export_reprocessing_duration_seconds

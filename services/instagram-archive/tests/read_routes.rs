@@ -25,7 +25,7 @@ use uuid::Uuid;
 
 use ratatoskr_instagram_archive::capture::{CaptureRequest, ClientSource};
 use ratatoskr_instagram_archive::data_export::{ArchiveLimits, DataExportStore};
-use ratatoskr_instagram_archive::test_support::{TestDatabase, data_export_zip};
+use ratatoskr_instagram_archive::test_support::{TestDatabase, data_export_zip, delivery};
 use ratatoskr_instagram_archive::{Config, Database, StatedText};
 use ratatoskr_instagram_archive_service::product_router;
 
@@ -116,10 +116,6 @@ impl Importer {
                 "DATA_EXPORT__STAGING_ROOT",
                 root.join("staging").display().to_string(),
             ),
-            (
-                "DATA_EXPORT__BEARER_TOKENS",
-                format!("{OWNER}:synthetic-owner-token-abcdefghijklmnopqrstuvwxyz"),
-            ),
         ]
         .map(|(key, value)| (format!("RATATOSKR__{key}"), value));
         let config = Config::from_environment(entries).expect("a valid synthetic configuration");
@@ -129,7 +125,10 @@ impl Importer {
 
     async fn receive(&self, owner: Uuid, archive: Vec<u8>) -> Uuid {
         self.store
-            .receive(owner, stream::iter([Ok::<Vec<u8>, Infallible>(archive)]))
+            .receive(
+                &delivery(owner, &archive),
+                stream::iter([Ok::<Vec<u8>, Infallible>(archive)]),
+            )
             .await
             .expect("the archive is received")
             .receipt()
@@ -142,6 +141,10 @@ impl Importer {
         self.store.inspect(run_id, limits).await.expect("inspects");
         self.store.parse(run_id, limits).await.expect("parses");
         self.store.reconcile(run_id).await.expect("reconciles");
+        self.store
+            .publish_portion(500, at(0))
+            .await
+            .expect("publishes");
         run_id
     }
 }

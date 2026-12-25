@@ -66,12 +66,20 @@ fn data_export_metrics_use_only_closed_non_sensitive_labels() {
             "unknown_archive_section",
         ),
         (
+            DataExportWarning::CaptionLabelUnknown,
+            "caption_label_unknown",
+        ),
+        (DataExportWarning::CaptionUnusable, "caption_unusable"),
+        (
             DataExportWarning::MediaBytesReferenceOnly,
             "media_bytes_reference_only",
         ),
     ];
     let failures = [
         (DataExportFailure::Authentication, "authentication"),
+        (DataExportFailure::Claims, "claims"),
+        (DataExportFailure::Disabled, "disabled"),
+        (DataExportFailure::NoSavedPosts, "no_saved_posts"),
         (DataExportFailure::BodyLimit, "body_limit"),
         (DataExportFailure::BodyStream, "body_stream"),
         (DataExportFailure::RawStorage, "raw_storage"),

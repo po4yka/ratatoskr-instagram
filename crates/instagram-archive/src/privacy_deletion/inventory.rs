@@ -14,6 +14,8 @@ pub const OWNED_DATA_CLASSES: &[OwnedDataClass] = &[
     OwnedDataClass::CaptureAnalysisLinks,
     OwnedDataClass::CaptureNotes,
     OwnedDataClass::LibraryPosts,
+    OwnedDataClass::ExportPosts,
+    OwnedDataClass::ExportOperations,
     OwnedDataClass::ExportSnapshots,
     OwnedDataClass::ImportRuns,
     OwnedDataClass::ImportRunTransitions,
@@ -43,6 +45,11 @@ pub const CAPTURE_DELETION_CLASSIFICATIONS: &[DataClassDisposition] = &[
     disposition(OwnedDataClass::CaptureAnalysisLinks, DeletionAction::Delete),
     disposition(OwnedDataClass::CaptureNotes, DeletionAction::Delete),
     disposition(OwnedDataClass::LibraryPosts, DeletionAction::Delete),
+    disposition(OwnedDataClass::ExportPosts, DeletionAction::NotApplicable),
+    disposition(
+        OwnedDataClass::ExportOperations,
+        DeletionAction::NotApplicable,
+    ),
     disposition(
         OwnedDataClass::ExportSnapshots,
         DeletionAction::NotApplicable,

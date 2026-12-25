@@ -27,11 +27,8 @@ const OWN_OUTBOX: [&str; 12] = [
     "INDEX outbox_unacknowledged_removal_idx ",
 ];
 
-/// The other two indexes this service adds.
-const OWN_INDEXES: [&str; 2] = [
-    "INDEX outbox_media_content_key ",
-    "INDEX outbox_unfinished_idx ",
-];
+/// The other index this service adds.
+const OWN_INDEXES: [&str; 1] = ["INDEX outbox_unfinished_idx "];
 
 /// The columns, the constraints and the indexes of the two tables in `schema`, without its name.
 async fn definition(pool: &PgPool, schema: &str) -> Vec<String> {

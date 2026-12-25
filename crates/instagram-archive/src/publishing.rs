@@ -29,8 +29,8 @@ mod removal_ack;
 mod snapshot_digest;
 mod upkeep;
 
-pub(crate) use data_export::append_fact as append_data_export_fact;
-pub(crate) use operation_report::append_operation_report;
+pub(crate) use data_export::ObservedPost;
+pub(crate) use operation_report::{append_import_report, append_operation_report};
 pub use removal_ack::{
     AckOutcome, OLDEST_UNACKNOWLEDGED_TOMBSTONE_AGE_SECONDS, REMOVAL_SUBJECT, ResendPolicy,
     TOMBSTONE_REFUSED_TOTAL, TOMBSTONE_RESENT_TOTAL, UNACKNOWLEDGED_TOMBSTONES,
@@ -154,21 +154,7 @@ pub async fn append_fact(
         )?
     };
 
-    append_new(transaction, "capture", capture_id, payload_value).await
-}
-
-/// Queues an envelope that nothing can have queued before, because its event id is new.
-async fn append_new(
-    transaction: &mut PgConnection,
-    aggregate_type: &'static str,
-    aggregate_id: Uuid,
-    envelope: serde_json::Value,
-) -> Result<Uuid, PublishError> {
-    outbox::append(transaction, aggregate_type, aggregate_id, envelope)
-        .await?
-        .ok_or_else(|| {
-            PublishError::ContractViolation(aggregate_id, "the fact is already queued".to_owned())
-        })
+    outbox::append(transaction, "capture", capture_id, payload_value).await
 }
 
 /// The id the envelope carries, which is also the outbox row id and the `Nats-Msg-Id` the relay
@@ -299,7 +285,7 @@ async fn append_source_removal_fact(
         extensions: Extensions::default(),
     };
     let payload_value = envelope_value_at(&payload, &source_uuid, &owner_value, removed_at)?;
-    append_new(transaction, aggregate_type, aggregate_id, payload_value).await
+    outbox::append(transaction, aggregate_type, aggregate_id, payload_value).await
 }
 
 /// Reads stored rows back into one truthful snapshot.
