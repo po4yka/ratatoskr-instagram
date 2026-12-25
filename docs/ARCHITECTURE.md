@@ -101,13 +101,11 @@ acquisition:
   SentLink
   PublicResolution
   DataExport
-  LegacyImport
 
 saved_authority:
   ExplicitUserCapture
   ExportObservation
   AuthoritativePlatformState
-  LegacyObservation
 ```
 
 No lane produces `OfficialApi` or `AuthoritativePlatformState`. The contract vocabulary has them.

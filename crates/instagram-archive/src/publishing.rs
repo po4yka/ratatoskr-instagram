@@ -380,7 +380,6 @@ fn acquisition_from_token(
         "sent_link" => AcquisitionMethod::SentLink,
         "public_resolution" => AcquisitionMethod::PublicResolution,
         "data_export" => AcquisitionMethod::DataExport,
-        "legacy_import" => AcquisitionMethod::LegacyImport,
         other => {
             return Err(PublishError::ContractViolation(
                 capture_id,

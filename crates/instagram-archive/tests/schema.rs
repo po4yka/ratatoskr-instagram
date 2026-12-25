@@ -97,20 +97,18 @@ const INSERT_CAPTURE: &str = "insert into instagram_archive.captures \
       client_source, status, captured_at) \
      values ($1, $2, $3, $4, $5, $6, $7, now())";
 
-const ACQUISITIONS: [&str; 6] = [
+const ACQUISITIONS: [&str; 5] = [
     "official_api",
     "share_extension",
     "browser_extension",
     "sent_link",
     "data_export",
-    "legacy_import",
 ];
 
-const AUTHORITIES: [&str; 4] = [
+const AUTHORITIES: [&str; 3] = [
     "explicit_user_capture",
     "export_observation",
     "authoritative_platform_state",
-    "legacy_observation",
 ];
 
 #[expect(
@@ -275,6 +273,28 @@ async fn unknown_acquisition_method_is_refused_and_documented_values_are_accepte
         );
     }
 
+    test.cleanup().await.expect("cleanup must drop");
+}
+
+/// The database accepts no provenance that the event contract does not have.
+#[tokio::test]
+async fn an_import_of_old_data_is_no_provenance() {
+    let test = TestDatabase::create().await.expect("a fresh test database");
+    for table in ["media", "captures"] {
+        let checks: Vec<String> = sqlx::query_scalar(
+            "select pg_get_constraintdef(oid) from pg_constraint \
+             where conrelid = ('instagram_archive.' || $1)::regclass \
+               and conname in ($1 || '_acquisition_method_check', $1 || '_saved_authority_check')",
+        )
+        .bind(table)
+        .fetch_all(test.database.pool())
+        .await
+        .expect("the catalog answers");
+        assert_eq!(checks.len(), 2, "{table}");
+        for check in checks {
+            assert!(!check.contains("legacy"), "{table}: {check}");
+        }
+    }
     test.cleanup().await.expect("cleanup must drop");
 }
 

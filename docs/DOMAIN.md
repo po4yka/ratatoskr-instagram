@@ -3,9 +3,9 @@
 ## Terms
 
 - **Acquisition method:** `OfficialApi`, `ShareExtension`, `BrowserExtension`,
-  `SentLink`, `PublicResolution`, `DataExport`, or `LegacyImport`.
-- **Saved authority:** `ExplicitUserCapture`, `ExportObservation`, `AuthoritativePlatformState` (no
-  lane produces it), or `LegacyObservation`.
+  `SentLink`, `PublicResolution`, or `DataExport`.
+- **Saved authority:** `ExplicitUserCapture`, `ExportObservation`, or `AuthoritativePlatformState` (no
+  lane produces it).
 - **Capture:** explicit local request containing canonical URL, time, source, note, and collections.
 - **Captured text:** the text of a post that the browser extension read from the page on a click of the
   owner. It is evidence of that owner only.
