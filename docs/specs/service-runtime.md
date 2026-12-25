@@ -84,4 +84,11 @@ The service uses the relay of the crate and no relay of its own, because a repea
 - `deploy/sysusers.d/ratatoskr-instagram.conf` declares that user.
 - `deploy/postgres/role.sql` creates that role without a password and without the superuser, createdb, createrole, replication and bypassrls rights. It grants `connect, create` on `ratatoskr` and revokes the `public` schema.
 
+## Release artifact
+
+- Every commit on `main` publishes `ghcr.io/po4yka/ratatoskr-instagram:sha-<full commit SHA>`: the binary `ratatoskr-instagram-archive` for `linux/arm64` and glibc 2.36, `SHA256SUMS` and an SPDX SBOM, with a build-provenance attestation. [`release-artifacts.md`](https://github.com/po4yka/ratatoskr-workspace/blob/main/docs/specs/release-artifacts.md) of the workspace has the rules.
+- The job `artifact` of `.github/workflows/ci.yml` builds the `Dockerfile` on an arm64 runner for every pull request too. It starts the binary with `instagram.conf.example` against PostgreSQL and a NATS broker that holds both durables, and expects `200` from `/health/ready`, the commit in `/version`, and exit code 0 after SIGTERM. Its broker has no accounts, so the job proves nothing about the nkey. Nothing is published before this job and the gate have passed.
+- To check an artifact, run `gh attestation verify oci://ghcr.io/po4yka/ratatoskr-instagram:sha-<commit> --repo po4yka/ratatoskr-instagram --source-digest <commit> --signer-workflow po4yka/ratatoskr-workspace/.github/workflows/reusable-release-artifact.yml`, and then `sha256sum -c SHA256SUMS` beside the binary.
+- The image stage `runtime` serves only that job. The host runs the binary under systemd.
+
 Tests: `crates/instagram-archive/tests/config.rs`, `crates/instagram-archive/tests/telemetry.rs`, `services/instagram-archive/tests/admin.rs`, `services/instagram-archive/tests/boot.rs`, `services/instagram-archive/tests/inbox_prefix.rs`, `services/instagram-archive/tests/nats_transport.rs`, `services/instagram-archive/tests/unit_file.rs`.
