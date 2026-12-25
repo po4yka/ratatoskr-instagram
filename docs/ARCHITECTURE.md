@@ -25,7 +25,7 @@ flowchart LR
     Platform[ratatoskr-platform]
     Bus[(NATS JetStream)]
     Instagram[ratatoskr-instagram]
-    API[Official Instagram APIs and embeds]
+    API[Official Instagram API]
     DB[(instagram_archive schema)]
     Blob[(BlobStore)]
     Knowledge[ratatoskr-knowledge]
@@ -42,7 +42,7 @@ flowchart LR
     Bus --> Knowledge
 ```
 
-Platform authenticates Ratatoskr users and accepts capture commands. Instagram owns provider-specific resolution, account connection, import parsing, and provider provenance.
+Platform authenticates Ratatoskr users and accepts capture commands. Instagram owns the captured links and texts, account connection, import parsing, and provider provenance.
 
 ## 3. Repository structure
 
@@ -53,7 +53,6 @@ ratatoskr-instagram/
 │   ├── accounts/
 │   ├── oauth/
 │   ├── captures/
-│   ├── public-resolution/
 │   ├── media/
 │   ├── data-export/
 │   ├── provider-client/
@@ -71,7 +70,7 @@ ratatoskr-instagram/
 └── docs/
 ```
 
-Official account access, public resolution, and Data Export parsing are separate adapters because their permissions, data shapes, and authority differ.
+Official account access, captures, and Data Export parsing are separate adapters because their permissions, data shapes, and authority differ.
 
 ## 4. Bounded context and data ownership
 
@@ -84,14 +83,12 @@ instagram_archive.account_capabilities
 instagram_archive.media_objects
 instagram_archive.media_revisions
 instagram_archive.captures
-instagram_archive.capture_attempts
-instagram_archive.public_resolutions
+instagram_archive.capture_texts
 instagram_archive.export_snapshots
 instagram_archive.import_runs
 instagram_archive.import_run_transitions
 instagram_archive.export_records
 instagram_archive.export_completeness_reports
-instagram_archive.unavailable_sources
 instagram_archive.outbox
 instagram_archive.inbox
 ```
@@ -127,7 +124,7 @@ A capture proves:
 
 - a Ratatoskr user explicitly requested preservation;
 - the URL, timestamp, client, note, and requested collection/tag metadata;
-- the result of provider resolution at that time.
+- the text of the post at that time, when the browser extension sent it.
 
 It does not prove:
 
@@ -223,10 +220,11 @@ client_id
 idempotency_key
 optional note
 optional local collection/tag intents
+optional text of the post, from the browser extension only
 optional user-supplied attachment references
 ```
 
-The service validates that the URL belongs to supported Instagram URL families before resolution.
+The service validates that the URL belongs to supported Instagram URL families.
 
 ### 7.2. Capture flow
 
@@ -235,49 +233,27 @@ flowchart TD
     Receive[Receive explicit capture]
     Normalize[Normalize Instagram URL]
     Dedupe[Reserve idempotency and capture record]
-    Resolve[Use supported public/provider resolution]
-    Available{Content available?}
-    Persist[Persist provider metadata and evidence]
-    Unavailable[Persist unavailable state and URL evidence]
-    Emit[Publish SocialSource event]
+    Text{Text known?}
+    Hand[Publish the fact with the text; Knowledge ends the operation]
+    End[Publish the link; end the operation]
 
-    Receive --> Normalize --> Dedupe --> Resolve --> Available
-    Available -- yes --> Persist --> Emit
-    Available -- no --> Unavailable --> Emit
+    Receive --> Normalize --> Dedupe --> Text
+    Text -- yes --> Hand
+    Text -- no --> End
 ```
 
-The webhook/API request is not held open for long resolution. Platform operation events communicate progress.
+No step asks the provider. Platform operation events communicate progress.
 
 ### 7.3. Canonical URL handling
 
-The service preserves:
+The normalized URL is the identity of a capture. The service never fetches it.
 
-- original captured URL;
-- normalized URL;
-- provider canonical URL when verified;
-- redirects or short-link observations;
-- external content ID when resolvable.
+## 8. The text of a post
 
-A page-provided canonical URL is validated before trust.
-
-## 8. Public resolution and embeds
-
-Public resolution may use officially supported embed/oEmbed or API surfaces.
-
-A resolution result can include:
-
-- provider object ID;
-- canonical URL;
-- author/account display metadata;
-- media type and dimensions;
-- thumbnail/embed representation;
-- publication timestamp when available;
-- provider response/blob reference;
-- resolution timestamp and capability version.
-
-The answer of oEmbed gives no text: Meta allows it only for showing the post.
-
-Public resolution is not a general-purpose scraper. If the official resolver no longer supports a URL, the service records `content_unavailable` without attempting hidden browser-session access.
+The browser extension reads the text from the page when the user clicks, and sends it with the
+capture. It is evidence of that owner. A link without a text is saved as it is, and its text can come
+later. The service is not a scraper and has no oEmbed client: Meta allows the answer of oEmbed only for
+showing the post.
 
 ## 9. Private and unavailable content
 
@@ -298,11 +274,11 @@ unknown
 Rules:
 
 - do not bypass privacy or login barriers;
-- preserve capture URL, user note, timestamps, and failure classification;
+- preserve capture URL, captured text, user note, and timestamps;
 - do not expose cached private content to users who lack ownership;
 - treat access loss separately from deletion;
 - user-supplied screenshots/files are separate artifacts with `UserProvided` provenance;
-- revalidation can update availability without erasing prior capture evidence.
+- nobody revalidates a captured post with the provider.
 
 ## 10. Media architecture
 
@@ -329,6 +305,8 @@ Media download/storage occurs only when:
 - size and MIME limits pass;
 - ownership/access is validated;
 - BlobStore retention is configured.
+
+The service stores no media bytes today.
 
 Remote URLs are observations and may expire. They are never treated as durable backups.
 
@@ -391,7 +369,7 @@ Runs advance with compare-and-swap transitions `received -> inspected -> parsed 
 the sorted set report, and the terminal transition atomically. The report compares distinct stable
 export identities to owner captures as `matched`, `export_only`, `capture_only`, and
 `non_comparable`; counts are the exact list cardinalities. No gap mutates a capture, tombstone, or
-availability observation.
+availability.
 
 ## 12. Normalized social source
 
@@ -437,7 +415,6 @@ Changed captions or metadata create provider observations/revisions rather than 
 instagram.account.connect_requested.v1
 instagram.account.sync_requested.v1
 instagram.capture.requested.v1
-instagram.source.revalidate_requested.v1
 instagram.data_export.import_requested.v1
 ```
 
@@ -447,8 +424,6 @@ instagram.data_export.import_requested.v1
 instagram.account.connected.v1
 instagram.account.reauth_required.v1
 instagram.media.observed.v1
-instagram.capture.resolved.v1
-instagram.capture.unavailable.v1
 instagram.data_export.ingested.v1
 instagram.data_export.partial.v1
 social.source.captured.v1
@@ -477,7 +452,7 @@ Inbox deduplication handles at-least-once command delivery.
 
 ### Transient
 
-- provider resolver/API timeout;
+- provider API timeout;
 - rate limiting;
 - token refresh issue;
 - BlobStore, database, or event-bus outage.
@@ -493,10 +468,9 @@ Inbox deduplication handles at-least-once command delivery.
 
 - unsupported URL family;
 - malformed URL;
-- content removed or unresolvable through supported surfaces;
 - user-provided file violates limits.
 
-Unavailable content is a valid archived outcome with provenance, not necessarily a system failure.
+A saved link without a text is a valid archived outcome, not a failure.
 
 ## 17. Security boundaries
 
@@ -526,10 +500,7 @@ Required telemetry:
 
 ```text
 instagram_api_requests_total
-instagram_resolution_duration_seconds
-instagram_resolution_results_total
 instagram_capture_requests_total
-instagram_capture_unavailable_total
 instagram_account_sync_duration_seconds
 instagram_reauth_required_total
 instagram_data_export_stage_total
@@ -538,7 +509,6 @@ instagram_data_export_failure_total
 instagram_data_export_category_records_total
 instagram_data_export_warnings_total
 instagram_data_export_completeness_gap_count
-instagram_media_bytes_stored
 queue_lag_seconds
 ```
 
@@ -553,13 +523,13 @@ Metrics avoid raw URLs, handles, captions, or media identifiers as unbounded lab
 - capture idempotency;
 - provider record deduplication/revision;
 - account capability decisions;
-- availability transitions;
+- captured text revisions;
 - Data Export schema detection.
 
 ### Integration
 
 - OAuth intent and encrypted credential lifecycle;
-- fake public resolver/provider API;
+- fake provider API;
 - SQL schema initialization and transactions;
 - BlobStore raw exports/media;
 - outbox/inbox replay;
@@ -577,8 +547,8 @@ Metrics avoid raw URLs, handles, captions, or media identifiers as unbounded lab
 ### Planned workspace end-to-end
 
 - mobile/browser explicit capture;
-- public resolution and SocialSource indexing;
-- unavailable capture displayed truthfully;
+- capture with a text and SocialSource analysis;
+- saved link without a text displayed truthfully;
 - Data Export import and completeness report;
 - search in Knowledge without exposing provider credentials.
 
@@ -588,10 +558,9 @@ Runtime roles may include:
 
 ```text
 OAuth/internal command handlers
-explicit capture resolver
+explicit capture consumer
 account sync scheduler (not offered, disabled by default)
 Data Export import worker
-revalidation worker
 ```
 
 Roles use bounded concurrency and may share one image.
@@ -601,29 +570,20 @@ Dependencies:
 - PostgreSQL `instagram_archive` role;
 - NATS JetStream;
 - secret encryption backend;
-- official provider API/embed access;
+- official provider API access;
 - BlobStore.
 
 No browser profile, Chromium dependency, Git CLI, or direct Knowledge database access is required.
 
 ## 22. Lifecycle policy and parser reprocessing
 
-Media references and byte retention are separate capabilities. Reference-only is the default;
-explicit finite policy admission precedes a bounded fetch, validation, hash, and protected BlobRef.
-Reference expiry and privacy deletion detach SQL references first, then durable tasks verify global
-reference absence and exact digest/length before filesystem deletion.
-
 Capture and account-connection deletion use a closed inventory of every owned relation and protected
 blob class. Target ownership, deterministic planning, erasure, content-free audit/effects, local
-removal guards, blob tasks, and canonical downstream deletion requests share one transaction.
-Independent explicit-capture/Data Export holdings survive connection deletion. Downstream Knowledge
+removal guards, and canonical downstream deletion requests share one transaction.
+Explicit captures and Data Export holdings survive connection deletion. Downstream Knowledge
 consumption is asynchronous and is never inferred from local commit: a removal fact is published
 again, unchanged, until Knowledge's `knowledge.deletion.acknowledged.v1` sets `acknowledged_at` on its
 outbox row, and no deletion path removes an unacknowledged removal (XR-021 CONTRACTS.md R5-11).
-
-Recent due captures re-enter the supported public-resolution pipeline only after owner/privacy and
-finite item/request/byte/deadline/concurrency/provider guards pass immediately before I/O. Raw
-evidence stays append-only; equal normalized content emits no duplicate update.
 
 Parser-version reprocessing accepts only owner-matching immutable Data Export receipts and an exact
 registered layout/parser. Dry-run is read-only; apply shares its deterministic plan/report, commits
@@ -640,8 +600,8 @@ reader, database scanner, compatibility path, or import command is added here.
 3. Acquisition method and saved authority are mandatory.
 4. Provider credentials remain inside this service.
 5. No password, cookie, hidden API, or stealth browser synchronization is used.
-6. Public resolution uses supported provider surfaces only.
-7. Private or unavailable content is recorded truthfully, not bypassed.
+6. A capture sends no request to the provider.
+7. Private content is not bypassed.
 8. User-supplied artifacts are distinct from provider-derived media.
 9. Raw Data Export archives are stored before parsing.
 10. Unknown export records are preserved.
@@ -649,24 +609,24 @@ reader, database scanner, compatibility path, or import command is added here.
 12. Analysis is delegated to Knowledge.
 13. Delivery is at-least-once and handlers are idempotent.
 14. Provider capability changes are explicit runtime state.
-15. Media remains reference-only unless explicit finite policy admits verified bytes.
+15. Media remains reference-only.
 16. Privacy deletion cannot erase another owner or an independent holding.
 17. Local deletion requests Knowledge erasure but never claims downstream completion.
-18. Re-resolution and reprocessing are bounded, owner-scoped, and replay-safe.
+18. Reprocessing is bounded, owner-scoped, and replay-safe.
 
 ## 24. Evolution
 
 Initial milestones:
 
 1. URL/provenance model and explicit capture command.
-2. Public resolution adapter and unavailable-state handling.
+2. The text of a post from the browser extension.
 3. SocialSource event and Knowledge integration.
 4. Account connection with capability recording.
 5. Own-media observation where supported.
 6. Raw-first Data Export intake and first versioned parser.
 7. Completeness reports and unknown-record preservation.
 8. User-supplied media path and privacy controls.
-9. Media retention, complete privacy deletion, re-resolution budgets, and parser reprocessing. **Complete.**
+9. Complete privacy deletion and parser reprocessing. **Complete.**
 10. Migration of legacy captures through the separate fleet cutover plan.
 
 Changes to acquisition authority, provider-session policy, or private-content handling require ADRs and coordinated workspace changesets.

@@ -8,19 +8,14 @@ Required tests:
   authority, downgrade-at-finalization refusal, raw BlobRef truth, and outbox idempotence.
 - URL classification/canonicalization and malicious URL cases.
 - Explicit Share/Browser capture idempotency and provenance.
-- Public post/reel resolution, deleted/private/unsupported/expired responses, unknown fields.
-- Reference-only media defaults; rights/URL/type/size/owner-budget admission; redirect, MIME,
-  length, digest, and shared-reference BlobStore deletion behavior.
+- Captured text: hand-over to Knowledge, newest wins, history, no loss by a link, one owner only, removal.
 - Safe Data Export import: ZIP slip/absolute/backslash/duplicate/symlink/encrypted/unsupported/truncated
   inputs, exact count/size/ratio limits, 256-case property runs, deterministic parser output,
   unknown evidence, replay-safe reconciliation, exact completeness math, owner isolation, and
   terminal restart behavior. A local 60-second libFuzzer harness is available under `fuzz/`.
 - Missing-data versus deletion semantics.
-- Closed deletion completeness inventory; cross-owner refusal; preview/apply fidelity; duplicate and
-  final capture behavior; connection credential/exclusive cleanup; shared evidence retention;
-  idempotent outbox/audit/blob convergence and late Knowledge completion non-resurrection.
-- Re-resolution eligibility and deletion-race checks; zero-I/O item/request/byte/deadline/concurrency/
-  provider budget guards; unchanged versus updated publication accounting.
+- Closed deletion completeness inventory; cross-owner refusal; preview/apply fidelity; capture
+  erasure; connection credential and media cleanup; idempotent outbox/audit replay and late Knowledge completion non-resurrection.
 - Parser reprocessing receipt/parser refusal; dry-run zero mutation and apply report fidelity;
   bounded checkpoint resume/replay; omission retention; CLI JSON/stdout/stderr/exit contract.
 - SQL schema initialization, outbox/inbox redelivery, and no-secret/content logging.

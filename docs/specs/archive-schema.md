@@ -10,13 +10,13 @@ The PostgreSQL schema `instagram_archive`, which only `ratatoskr-instagram` owns
 | Group | Tables |
 |---|---|
 | Accounts | `accounts`, `credentials`, `oauth_flows`, `account_permission_observations`, `account_capabilities`, `account_credential_audit`, `provider_api_usage` |
-| Media | `profiles`, `media`, `media_relations`, `media_revisions`, `raw_records`, `availability_observations` |
+| Media | `profiles`, `media`, `media_relations`, `media_revisions`, `raw_records` |
 | Own media | `own_media_sync_runs`, `own_media_sync_state`, `own_media_sync_items`, `own_media_authority` |
-| Captures | `captures`, `capture_operations`, `capture_analysis_links`, `capture_notes` |
+| Captures | `captures`, `capture_texts`, `capture_operations`, `capture_analysis_links`, `capture_notes` |
 | Reading | `library_posts` |
 | Data Export | `export_snapshots`, `import_runs`, `import_run_transitions`, `export_records`, `export_completeness_reports`, `export_reprocessing_runs`, `export_reprocessing_items` |
 | Events | `outbox`, `inbox` |
-| Lifecycle | `deletion_operations`, `deletion_effects`, `local_source_removals`, `blob_deletion_tasks`, `reresolution_runs`, `reresolution_items` |
+| Lifecycle | `deletion_operations`, `deletion_effects`, `local_source_removals` |
 
 ## Applying it
 
@@ -29,7 +29,7 @@ The PostgreSQL schema `instagram_archive`, which only `ratatoskr-instagram` owns
 - **Acquisition method.** The media and capture tables accept only `official_api`, `share_extension`, `browser_extension`, `sent_link`, `public_resolution`, `data_export` and `legacy_import`.
 - **Saved authority.** The same tables accept only `explicit_user_capture`, `export_observation`, `authoritative_platform_state` and `legacy_observation`.
 - **Import state.** A run is `received`, `inspected`, `parsed`, `reconciled` or `failed`.
-- **Lifecycle state.** The state columns of retention, deletion, blob tasks, re-resolution and reprocessing are closed too. Checkpoint and effect constraints stop a second completion of the same item.
+- **Lifecycle state.** A capture is `preserved` or `tombstoned`. The state columns of deletion and reprocessing are closed too. Checkpoint and effect constraints stop a second completion of the same item.
 - Each of these rules is a named CHECK constraint. The database refuses any other value.
 - An export receipt is unique per owner and archive digest. An operation identity is unique per owner. Normalized export records and reports belong to an owner through their run.
 - Provider identity columns that must be unique are unique in the database.

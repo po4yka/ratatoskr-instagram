@@ -449,7 +449,7 @@ async fn a_capture_deletion_keeps_the_unacknowledged_removal() {
          (capture_id, user_ref, canonical_url, acquisition_method, saved_authority, \
           client_source, status, captured_at) \
          values ($1, $2, 'https://www.instagram.com/p/KEEPREM1/', 'share_extension', \
-          'explicit_user_capture', 'ios_share_extension', 'accepted', now())",
+          'explicit_user_capture', 'ios_share_extension', 'preserved', now())",
     )
     .bind(capture_id)
     .bind(owner)

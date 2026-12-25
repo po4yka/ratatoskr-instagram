@@ -22,6 +22,7 @@ pub const OWNED_DATA_CLASSES: &[OwnedDataClass] = &[
     OwnedDataClass::OwnMediaSyncItems,
     OwnedDataClass::OwnMediaAuthority,
     OwnedDataClass::Captures,
+    OwnedDataClass::CaptureTexts,
     OwnedDataClass::CaptureOperations,
     OwnedDataClass::CaptureAnalysisLinks,
     OwnedDataClass::CaptureNotes,
@@ -32,21 +33,14 @@ pub const OWNED_DATA_CLASSES: &[OwnedDataClass] = &[
     OwnedDataClass::ExportRecords,
     OwnedDataClass::ExportCompletenessReports,
     OwnedDataClass::RawRecords,
-    OwnedDataClass::AvailabilityObservations,
     OwnedDataClass::Outbox,
     OwnedDataClass::Inbox,
     OwnedDataClass::DeletionOperations,
     OwnedDataClass::DeletionEffects,
     OwnedDataClass::LocalSourceRemovals,
-    OwnedDataClass::BlobDeletionTasks,
-    OwnedDataClass::ReresolutionRuns,
-    OwnedDataClass::ReresolutionItems,
     OwnedDataClass::ExportReprocessingRuns,
     OwnedDataClass::ExportReprocessingItems,
     OwnedDataClass::DataExportArchiveBlob,
-    OwnedDataClass::ProviderMediaBlob,
-    OwnedDataClass::RawResponseBlob,
-    OwnedDataClass::UserUploadBlob,
 ];
 
 /// Capture-target classification for every owned row and blob class.
@@ -71,9 +65,15 @@ pub const CAPTURE_DELETION_CLASSIFICATIONS: &[DataClassDisposition] = &[
         DeletionAction::NotApplicable,
     ),
     disposition(OwnedDataClass::Profiles, DeletionAction::NotApplicable),
-    disposition(OwnedDataClass::Media, DeletionAction::Detach),
-    disposition(OwnedDataClass::MediaRelations, DeletionAction::Detach),
-    disposition(OwnedDataClass::MediaRevisions, DeletionAction::Detach),
+    disposition(OwnedDataClass::Media, DeletionAction::NotApplicable),
+    disposition(
+        OwnedDataClass::MediaRelations,
+        DeletionAction::NotApplicable,
+    ),
+    disposition(
+        OwnedDataClass::MediaRevisions,
+        DeletionAction::NotApplicable,
+    ),
     disposition(
         OwnedDataClass::OwnMediaSyncState,
         DeletionAction::NotApplicable,
@@ -91,6 +91,7 @@ pub const CAPTURE_DELETION_CLASSIFICATIONS: &[DataClassDisposition] = &[
         DeletionAction::NotApplicable,
     ),
     disposition(OwnedDataClass::Captures, DeletionAction::Delete),
+    disposition(OwnedDataClass::CaptureTexts, DeletionAction::Delete),
     disposition(OwnedDataClass::CaptureOperations, DeletionAction::Delete),
     disposition(OwnedDataClass::CaptureAnalysisLinks, DeletionAction::Delete),
     disposition(OwnedDataClass::CaptureNotes, DeletionAction::Delete),
@@ -109,11 +110,7 @@ pub const CAPTURE_DELETION_CLASSIFICATIONS: &[DataClassDisposition] = &[
         OwnedDataClass::ExportCompletenessReports,
         DeletionAction::NotApplicable,
     ),
-    disposition(OwnedDataClass::RawRecords, DeletionAction::Detach),
-    disposition(
-        OwnedDataClass::AvailabilityObservations,
-        DeletionAction::Delete,
-    ),
+    disposition(OwnedDataClass::RawRecords, DeletionAction::NotApplicable),
     disposition(OwnedDataClass::Outbox, DeletionAction::RetainAudit),
     disposition(OwnedDataClass::Inbox, DeletionAction::RetainAudit),
     disposition(
@@ -126,15 +123,6 @@ pub const CAPTURE_DELETION_CLASSIFICATIONS: &[DataClassDisposition] = &[
         DeletionAction::RetainAudit,
     ),
     disposition(
-        OwnedDataClass::BlobDeletionTasks,
-        DeletionAction::RetainAudit,
-    ),
-    disposition(
-        OwnedDataClass::ReresolutionRuns,
-        DeletionAction::RetainAudit,
-    ),
-    disposition(OwnedDataClass::ReresolutionItems, DeletionAction::Delete),
-    disposition(
         OwnedDataClass::ExportReprocessingRuns,
         DeletionAction::NotApplicable,
     ),
@@ -146,9 +134,6 @@ pub const CAPTURE_DELETION_CLASSIFICATIONS: &[DataClassDisposition] = &[
         OwnedDataClass::DataExportArchiveBlob,
         DeletionAction::NotApplicable,
     ),
-    disposition(OwnedDataClass::ProviderMediaBlob, DeletionAction::Detach),
-    disposition(OwnedDataClass::RawResponseBlob, DeletionAction::Detach),
-    disposition(OwnedDataClass::UserUploadBlob, DeletionAction::Delete),
 ];
 
 /// Official-account-connection classification for every owned row and blob class.
@@ -175,6 +160,7 @@ pub const CONNECTION_DELETION_CLASSIFICATIONS: &[DataClassDisposition] = &[
     disposition(OwnedDataClass::OwnMediaSyncItems, DeletionAction::Delete),
     disposition(OwnedDataClass::OwnMediaAuthority, DeletionAction::Delete),
     disposition(OwnedDataClass::Captures, DeletionAction::NotApplicable),
+    disposition(OwnedDataClass::CaptureTexts, DeletionAction::NotApplicable),
     disposition(
         OwnedDataClass::CaptureOperations,
         DeletionAction::NotApplicable,
@@ -200,10 +186,6 @@ pub const CONNECTION_DELETION_CLASSIFICATIONS: &[DataClassDisposition] = &[
         DeletionAction::NotApplicable,
     ),
     disposition(OwnedDataClass::RawRecords, DeletionAction::Detach),
-    disposition(
-        OwnedDataClass::AvailabilityObservations,
-        DeletionAction::Detach,
-    ),
     disposition(OwnedDataClass::Outbox, DeletionAction::Delete),
     disposition(OwnedDataClass::Inbox, DeletionAction::RetainAudit),
     disposition(
@@ -216,18 +198,6 @@ pub const CONNECTION_DELETION_CLASSIFICATIONS: &[DataClassDisposition] = &[
         DeletionAction::RetainAudit,
     ),
     disposition(
-        OwnedDataClass::BlobDeletionTasks,
-        DeletionAction::RetainAudit,
-    ),
-    disposition(
-        OwnedDataClass::ReresolutionRuns,
-        DeletionAction::NotApplicable,
-    ),
-    disposition(
-        OwnedDataClass::ReresolutionItems,
-        DeletionAction::NotApplicable,
-    ),
-    disposition(
         OwnedDataClass::ExportReprocessingRuns,
         DeletionAction::NotApplicable,
     ),
@@ -237,12 +207,6 @@ pub const CONNECTION_DELETION_CLASSIFICATIONS: &[DataClassDisposition] = &[
     ),
     disposition(
         OwnedDataClass::DataExportArchiveBlob,
-        DeletionAction::NotApplicable,
-    ),
-    disposition(OwnedDataClass::ProviderMediaBlob, DeletionAction::Detach),
-    disposition(OwnedDataClass::RawResponseBlob, DeletionAction::Detach),
-    disposition(
-        OwnedDataClass::UserUploadBlob,
         DeletionAction::NotApplicable,
     ),
 ];

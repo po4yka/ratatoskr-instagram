@@ -18,22 +18,21 @@
   `own_media_sync_items` stages complete candidate generations linked to raw JSON evidence; and
   `own_media_authority` points at the one visible completed generation.
 - normalized own-media `media` / immutable `media_revisions` rows use `official_api` and
-  `authoritative_platform_state`; media rows distinguish reference-only, stored, expired, and
-  deletion-pending state with content hash, byte length, and retention deadline where applicable.
+  `authoritative_platform_state`; a media row is a reference, never stored bytes.
 - `captures`, canonical URLs, acquisition, saved authority, captured time, notes/collection references.
+- `capture_texts` keeps each different text that the browser extension sent for a capture, with its
+  hash and its `captured_at`; the newest one is current.
 - `library_posts` lists each captured or imported source of an owner once, under its
   `social_source_id`, with the immutable time that orders the read routes.
-- resolved posts/reels, authors, media, relations, upstream status, resolution attempts.
+- posts/reels, authors, media, relations and upstream status of the official lane and of exports.
 - `export_snapshots` owns immutable owner/digest receipts and the archive BlobRef;
   `import_runs` plus `import_run_transitions` enforce `received -> inspected -> parsed -> reconciled`
   or terminal `failed`; `export_records` retains deterministic normalized, unknown, warning, and
   conflict staging evidence; `export_completeness_reports` stores sorted exact gap sets/counts and
   the non-authority disclaimer.
 - `deletion_operations` / `deletion_effects` retain content-free owner audit; local source removals
-  prevent resurrection; `blob_deletion_tasks` converge exact digest/length deletion after all live
-  references disappear.
-- `reresolution_runs` / `reresolution_items` retain bounded job state and skip/outcome classes;
-  `export_reprocessing_runs` / `export_reprocessing_items` retain owner-scoped parser plan/state
+  prevent resurrection.
+- `export_reprocessing_runs` / `export_reprocessing_items` retain owner-scoped parser plan/state
   fingerprints, checkpoints, omissions, and replay state.
 - write audits if supported, outbox/inbox.
 
@@ -48,6 +47,6 @@ authority pointer, and watermark change in one completion transaction after capa
 Data Export reconciliation likewise commits revisions, idempotent outbox facts, the completeness
 report, and its terminal transition together. A missing export identity never updates captures,
 local removals, upstream availability, or stronger official/explicit provenance. Privacy deletion
-commits owned SQL erasure, local removal guards, content-free audit/effects, blob work, and canonical
-Knowledge deletion requests atomically; BlobStore I/O follows after commit. Archive bytes live only
+commits owned SQL erasure, local removal guards, content-free audit/effects, and canonical
+Knowledge deletion requests atomically. Archive bytes live only
 under the configured protected blob root; referenced media remains metadata inside that ZIP.

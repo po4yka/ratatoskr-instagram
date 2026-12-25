@@ -25,9 +25,8 @@ use uuid::Uuid;
 
 use ratatoskr_instagram_archive::capture::{CaptureRequest, ClientSource};
 use ratatoskr_instagram_archive::data_export::{ArchiveLimits, DataExportStore};
-use ratatoskr_instagram_archive::permalink::CanonicalPermalink;
 use ratatoskr_instagram_archive::test_support::{TestDatabase, data_export_zip};
-use ratatoskr_instagram_archive::{Config, Database, PublicSurface, SurfaceOutcome};
+use ratatoskr_instagram_archive::{Config, Database, StatedText};
 use ratatoskr_instagram_archive_service::product_router;
 
 const OWNER: Uuid = Uuid::from_u128(0x018f_1a2b_3c4d_7e6f_8a9b_0c1d_2e3f_4a5b);
@@ -36,17 +35,6 @@ const OTHER: Uuid = Uuid::from_u128(0x018f_1a2b_3c4d_7e6f_8a9b_0c1d_2e3f_4a6c);
 const CAPTURED_AT: i64 = 1_786_948_200;
 const SAVED_POSTS: &str = "your_instagram_activity/saved/saved_posts.json";
 const EXAMPLE_RUN_ID: &str = "01991000-0000-7000-8000-0000000000e1";
-
-struct Answers(SurfaceOutcome);
-
-impl PublicSurface for Answers {
-    fn fetch(
-        &self,
-        _permalink: &CanonicalPermalink,
-    ) -> impl Future<Output = SurfaceOutcome> + Send {
-        std::future::ready(self.0.clone())
-    }
-}
 
 fn at(offset_seconds: i64) -> OffsetDateTime {
     OffsetDateTime::from_unix_timestamp(CAPTURED_AT + offset_seconds).expect("a valid instant")
@@ -60,6 +48,7 @@ async fn capture(database: &Database, owner: Uuid, path: &str, offset_seconds: i
             captured_at: at(offset_seconds),
             issued_at: at(offset_seconds),
             client_source: ClientSource::BrowserExtension,
+            text: None,
             note: Some("a private note".to_owned()),
             client_idempotency_key: None,
         })
@@ -69,18 +58,27 @@ async fn capture(database: &Database, owner: Uuid, path: &str, offset_seconds: i
         .capture_id
 }
 
-async fn resolve(database: &Database, capture_id: Uuid, outcome: SurfaceOutcome) {
+/// Captures a post as the browser extension does it, with the text the page shows.
+async fn capture_with_text(
+    database: &Database,
+    owner: Uuid,
+    path: &str,
+    offset_seconds: i64,
+    text: &str,
+) {
     database
-        .resolve_capture_permalink(capture_id, &Answers(outcome), at(60))
+        .submit_capture(&CaptureRequest {
+            user_ref: owner,
+            url: format!("https://www.instagram.com/{path}/"),
+            captured_at: at(offset_seconds),
+            issued_at: at(offset_seconds),
+            client_source: ClientSource::BrowserExtension,
+            text: StatedText::new(text),
+            note: Some("a private note".to_owned()),
+            client_idempotency_key: None,
+        })
         .await
-        .expect("the capture resolves");
-}
-
-fn payload(title: &str) -> SurfaceOutcome {
-    SurfaceOutcome::Payload {
-        body: json!({"title": title, "type": "rich", "html": "<blockquote></blockquote>"})
-            .to_string(),
-    }
+        .expect("the capture is accepted");
 }
 
 /// A saved-posts export with one entry for each `(author, path, saved offset)`.
@@ -109,10 +107,6 @@ impl Importer {
         let root = std::env::temp_dir().join(format!("instagram-read-routes-{}", Uuid::now_v7()));
         let entries = [
             ("BUS__URL", "nats://127.0.0.1:4222".to_owned()),
-            (
-                "PUBLIC_RESOLUTION__ACCESS_TOKEN_PATH",
-                "/run/secrets/instagram-oembed-token".to_owned(),
-            ),
             ("DATA_EXPORT__ENABLED", "true".to_owned()),
             (
                 "DATA_EXPORT__BLOB_ROOT",
@@ -228,10 +222,16 @@ async fn walk(database: &Database, list: &str, key: &str, limit: usize) -> Vec<S
 async fn posts_come_newest_first_with_their_own_provenance() {
     let test = TestDatabase::create().await.expect("a fresh test database");
     let database = &test.database;
-    let resolved = capture(database, OWNER, "reel/Resolved1", 100).await;
-    resolve(database, resolved, payload("A <b>caption</b> & more")).await;
-    let gone = capture(database, OWNER, "p/Gone1", 300).await;
-    resolve(database, gone, SurfaceOutcome::Deleted).await;
+    let long = "ж".repeat(300);
+    capture_with_text(
+        database,
+        OWNER,
+        "reel/Stated1",
+        100,
+        "A <b>caption</b> & more",
+    )
+    .await;
+    capture_with_text(database, OWNER, "p/Long1", 300, &long).await;
     capture(database, OWNER, "p/Pending1", 400).await;
     let importer = Importer::new(database);
     let run_id = importer
@@ -256,16 +256,19 @@ async fn posts_come_newest_first_with_their_own_provenance() {
         links,
         [
             "https://www.instagram.com/p/Pending1/",
-            "https://www.instagram.com/p/Gone1/",
+            "https://www.instagram.com/p/Long1/",
             "https://www.instagram.com/p/Imported1/",
-            "https://www.instagram.com/reel/Resolved1/",
+            "https://www.instagram.com/reel/Stated1/",
         ]
     );
     assert_eq!(
         items[0]["availability"],
         json!({"state": "unknown", "observed_at": null})
     );
-    assert_eq!(items[1]["availability"]["state"], "deleted");
+    assert_eq!(
+        items[3]["availability"],
+        json!({"state": "available", "observed_at": "2026-08-17T06:31:40Z"})
+    );
     assert_eq!(items[2]["author"], "creator");
     assert_eq!(items[2]["availability"]["state"], "unknown");
     assert_eq!(
@@ -273,18 +276,20 @@ async fn posts_come_newest_first_with_their_own_provenance() {
         json!({"method": "data_export", "saved_authority": "export_observation",
                "data_export_id": run_id})
     );
-    for item in items {
-        assert_eq!(
-            item.get("excerpt"),
-            Some(&Value::Null),
-            "no post has a text"
-        );
-    }
-    assert!(!page.to_string().contains("caption"));
+    let excerpts = items
+        .iter()
+        .map(|item| item["excerpt"].as_str())
+        .collect::<Vec<_>>();
     assert_eq!(
-        items[3]["media"],
-        json!([{"type": "reel", "archived": false}])
+        excerpts,
+        [
+            None,
+            Some("ж".repeat(280).as_str()),
+            None,
+            Some("A <b>caption</b> & more")
+        ]
     );
+    assert_eq!(items[3]["media"], json!([]));
     assert_eq!(items[3]["collected_at"], "2026-08-17T06:31:40Z");
     assert_eq!(
         items[3]["acquisition"],
@@ -302,8 +307,7 @@ async fn posts_come_newest_first_with_their_own_provenance() {
 async fn the_source_id_of_a_post_is_the_one_its_facts_carry() {
     let test = TestDatabase::create().await.expect("a fresh test database");
     let database = &test.database;
-    let captured = capture(database, OWNER, "p/Both1", 0).await;
-    resolve(database, captured, payload("captured text")).await;
+    capture_with_text(database, OWNER, "p/Both1", 0, "captured text").await;
     let importer = Importer::new(database);
     importer
         .import(
@@ -329,11 +333,16 @@ async fn the_source_id_of_a_post_is_the_one_its_facts_carry() {
     assert_eq!(listed.len(), 2, "each lane keeps its own source");
     assert_eq!(listed, published);
 
+    let mut texts = BTreeSet::new();
     for source_id in &listed {
         let (status, post) = get_as(database, OWNER, &format!("/posts/{source_id}")).await;
         assert_eq!(status, StatusCode::OK, "{post}");
-        assert_eq!(post.get("text"), Some(&Value::Null), "no post has a text");
+        texts.insert(post["text"].as_str().map(str::to_owned));
     }
+    assert_eq!(
+        texts,
+        BTreeSet::from([None, Some("captured text".to_owned())])
+    );
 
     drop(importer);
     test.cleanup().await.expect("cleanup must drop");
@@ -647,11 +656,12 @@ fn check_example(name: &str, answer: &Value, run_id: Uuid) {
 async fn the_examples_are_what_the_handlers_answer() {
     let test = TestDatabase::create().await.expect("a fresh test database");
     let database = &test.database;
-    let captured = capture(database, OWNER, "reel/Example1", 0).await;
-    resolve(
+    capture_with_text(
         database,
-        captured,
-        payload("A public reel about composition"),
+        OWNER,
+        "reel/Example1",
+        0,
+        "A synthetic reel about composition",
     )
     .await;
     let importer = Importer::new(database);

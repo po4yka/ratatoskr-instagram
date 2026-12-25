@@ -1,6 +1,5 @@
 //! One Instagram permalink from a Platform command to the events a consumer sees: the real
-//! command consumer, the capture resolver over a fake public surface, and the relay of
-//! the outbox (XR-021 CONTRACTS.md S10 CD1, CD2, CD7, S02).
+//! command consumer and the relay of the outbox (XR-021 CONTRACTS.md S10 CD1, CD2, CD7, S02).
 
 #![allow(
     clippy::expect_used,
@@ -12,29 +11,13 @@ use std::time::Duration;
 
 use async_nats::jetstream;
 use futures_util::StreamExt as _;
-use ratatoskr_instagram_archive::capture_resolution::{CaptureResolver, ResolutionPolicy};
-use ratatoskr_instagram_archive::permalink::CanonicalPermalink;
+use ratatoskr_instagram_archive::PublisherConfig;
 use ratatoskr_instagram_archive::test_support::TestDatabase;
-use ratatoskr_instagram_archive::{PublicSurface, PublisherConfig, SurfaceOutcome};
 use ratatoskr_instagram_archive_service::bus::{command_processor, relay};
 use ratatoskr_service_runtime::{Disposition, Incoming, Processor as _};
 use serde_json::{Value, json};
-use time::OffsetDateTime;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
-
-const REEL_FIXTURE: &str =
-    include_str!("../../../crates/instagram-archive/tests/fixtures/oembed/reel_public.json");
-
-struct FixtureSurface;
-
-impl PublicSurface for FixtureSurface {
-    fn fetch(&self, _permalink: &CanonicalPermalink) -> impl Future<Output = SurfaceOutcome> {
-        std::future::ready(SurfaceOutcome::Payload {
-            body: REEL_FIXTURE.to_owned(),
-        })
-    }
-}
 
 fn command(user: Uuid, operation: Uuid) -> Vec<u8> {
     serde_json::to_vec(&json!({
@@ -56,7 +39,8 @@ fn command(user: Uuid, operation: Uuid) -> Vec<u8> {
             "captured_at": "2026-08-27T11:59:00Z",
             "provider": "instagram",
             "acquisition": "browser_extension",
-            "saved_authority": "explicit_user_capture"
+            "saved_authority": "explicit_user_capture",
+            "text": "A synthetic text"
         }
     }))
     .expect("the fixed command serializes")
@@ -135,7 +119,7 @@ async fn consume_published_command(
 }
 
 #[tokio::test]
-async fn a_platform_command_ends_in_queued_captured_and_succeeded_events() {
+async fn a_platform_command_ends_in_a_captured_fact_and_a_handed_over_report() {
     let (context, commands, events) = provisioned_streams().await;
     let durable = format!("e2e_{}", Uuid::now_v7().simple());
     let consumer: jetstream::consumer::PullConsumer = commands
@@ -162,23 +146,6 @@ async fn a_platform_command_ends_in_queued_captured_and_succeeded_events() {
 
     let test = TestDatabase::create().await.expect("a disposable database");
     consume_published_command(&consumer, &test.database).await;
-    let policy = ResolutionPolicy {
-        max_attempts: 5,
-        batch_size: 8,
-    };
-    let resolved = CaptureResolver::new(test.database.clone())
-        .run_due_once(
-            &FixtureSurface,
-            OffsetDateTime::now_utc() + time::Duration::minutes(1), // wall-clock: intake stamps next_resolution_at with the database now()
-            policy,
-        )
-        .await
-        .expect("the resolver pass runs");
-    assert_eq!(
-        (resolved.fetched, resolved.reported),
-        (1, 1),
-        "{resolved:?}"
-    );
     let pass = relay(
         &test.database,
         context.client(),
@@ -188,7 +155,7 @@ async fn a_platform_command_ends_in_queued_captured_and_succeeded_events() {
     .pass(&CancellationToken::new())
     .await
     .expect("the outbox pass runs");
-    assert_eq!((pass.published, pass.failed, pass.undeliverable), (3, 0, 0));
+    assert_eq!((pass.published, pass.failed, pass.undeliverable), (2, 0, 0));
 
     let seen = tenant_events(&events, &format!("user:{user}")).await;
     assert_event_sequence(&seen, operation);
@@ -208,39 +175,24 @@ async fn a_platform_command_ends_in_queued_captured_and_succeeded_events() {
         .expect("the disposable database is removed");
 }
 
-/// The broker holds, in order: the queued report, the captured fact and the terminal report,
-/// all for the command tenant.
+/// The broker holds, in order, the captured fact with the text and the report that hands the
+/// operation over, both for the command tenant and for one operation.
 fn assert_event_sequence(seen: &[(String, Value)], operation: Uuid) {
-    let summary: Vec<(String, Option<String>)> = seen
-        .iter()
-        .map(|(subject, envelope)| {
-            (
-                subject.clone(),
-                envelope["payload"]["status"].as_str().map(str::to_owned),
-            )
-        })
-        .collect();
-    assert_eq!(
-        summary,
-        [
-            (
-                "evt.platform.operation.reported.v1".to_owned(),
-                Some("queued".to_owned())
-            ),
-            ("evt.social.source.captured.v1".to_owned(), None),
-            (
-                "evt.platform.operation.reported.v1".to_owned(),
-                Some("succeeded".to_owned())
-            ),
-        ],
-        "queued, captured, then the terminal report, all for the command tenant"
-    );
-    let [queued, captured, terminal] = seen else {
-        unreachable!("three events were asserted above, found {}", seen.len());
+    let [captured, report] = seen else {
+        unreachable!("two events are expected, found {}", seen.len());
     };
-    assert_eq!(queued.1["correlation_id"], format!("operation:{operation}"));
+    assert_eq!(captured.0, "evt.social.source.captured.v1");
     assert_eq!(
-        terminal.1["payload"]["results"][0]["target"], captured.1["aggregate_id"],
+        captured.1["payload"]["operation_id"],
+        operation.to_string(),
+        "Knowledge ends this operation"
+    );
+    assert_eq!(captured.1["payload"]["source"]["text"], "A synthetic text");
+    assert_eq!(report.0, "evt.platform.operation.reported.v1");
+    assert_eq!(report.1["correlation_id"], format!("operation:{operation}"));
+    assert_eq!(report.1["payload"]["status"], "running");
+    assert_eq!(
+        report.1["payload"]["results"][0]["target"], captured.1["aggregate_id"],
         "the report points at the published social source"
     );
 }

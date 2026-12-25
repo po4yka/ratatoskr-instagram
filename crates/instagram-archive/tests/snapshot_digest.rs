@@ -1,22 +1,17 @@
 //! The content digest and the observation time of an Instagram fact describe the post
-//! (XR-021 CONTRACTS.md R5-09): a changed caption or a post deleted upstream is a new fact that
-//! Knowledge admits as current, and a completion links only the digest that is current.
+//! (XR-021 CONTRACTS.md R5-09): a changed text is a new fact that Knowledge admits as current, and
+//! a completion links only the digest that is current.
 //!
-//! Every test runs against a disposable `PostgreSQL` database; the public surface is replayed from
-//! committed synthetic fixtures and no test makes a live call.
+//! Every test runs against a disposable `PostgreSQL` database.
 
-use std::collections::VecDeque;
 use std::path::Path;
-use std::sync::Mutex;
 
 use ratatoskr_event_envelope::EventEnvelope;
 use ratatoskr_identifiers::Extensions;
 use ratatoskr_instagram_archive::capture::{CaptureRequest, CaptureSubmission, ClientSource};
-use ratatoskr_instagram_archive::permalink::CanonicalPermalink;
 use ratatoskr_instagram_archive::publishing::snapshot_content_digest;
-use ratatoskr_instagram_archive::resolution::{PublicSurface, SurfaceOutcome};
 use ratatoskr_instagram_archive::test_support::TestDatabase;
-use ratatoskr_instagram_archive::{AnalysisCompletionOutcome, Database};
+use ratatoskr_instagram_archive::{AnalysisCompletionOutcome, Database, StatedText};
 use ratatoskr_social_contracts::{
     PostText, SocialSourceAnalysisCompleted, SocialSourceCaptured, SocialSourceSnapshot,
     SocialSourceUpdated, UpstreamAvailability,
@@ -25,50 +20,15 @@ use sha2::Digest as _;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-const REEL_FIXTURE: &str = include_str!("fixtures/oembed/reel_public.json");
 const REEL_PERMALINK: &str = "https://www.instagram.com/reel/Csynthetic1/";
 
-/// The golden preimage of the digest of the captured fixture: the canonical JSON of what the
+/// The golden preimage of the digest of the captured text: the canonical JSON of what the
 /// snapshot states, pinned byte for byte so a change to the rendering fails here instead of
 /// silently re-keying every analysis.
-const GOLDEN_PREIMAGE: &str = "{\n  \"domain\": \"instagram.snapshot-content\",\n  \"permalink\": \"https://www.instagram.com/reel/Csynthetic1/\",\n  \"external_post_id\": \"Csynthetic1\",\n  \"caption\": null,\n  \"upstream\": \"available\",\n  \"media\": []\n}\n";
-
-/// A surface that answers one scripted outcome.
-#[derive(Debug)]
-struct Answer(Mutex<VecDeque<SurfaceOutcome>>);
-
-impl Answer {
-    fn new(outcome: SurfaceOutcome) -> Self {
-        Self(Mutex::new(VecDeque::from(vec![outcome])))
-    }
-
-    fn payload(body: &str) -> Self {
-        Self::new(SurfaceOutcome::Payload {
-            body: body.to_owned(),
-        })
-    }
-}
-
-impl PublicSurface for Answer {
-    #[expect(
-        clippy::expect_used,
-        reason = "test fake: a poisoned script lock cannot be recovered"
-    )]
-    fn fetch(&self, _permalink: &CanonicalPermalink) -> impl Future<Output = SurfaceOutcome> {
-        let outcome = self
-            .0
-            .lock()
-            .expect("script lock")
-            .front()
-            .expect("the script holds one outcome")
-            .clone();
-        std::future::ready(outcome)
-    }
-}
+const GOLDEN_PREIMAGE: &str = "{\n  \"domain\": \"instagram.snapshot-content\",\n  \"permalink\": \"https://www.instagram.com/reel/Csynthetic1/\",\n  \"external_post_id\": \"Csynthetic1\",\n  \"caption\": \"The first text\",\n  \"upstream\": \"available\",\n  \"media\": []\n}\n";
 
 /// One published fact of a capture, decoded.
 struct Fact {
-    event_type: String,
     source: SocialSourceSnapshot,
 }
 
@@ -80,14 +40,15 @@ fn after_epoch(seconds: i64) -> OffsetDateTime {
     clippy::expect_used,
     reason = "integration-test helper: an intake refusal fails the test"
 )]
-async fn submitted(database: &Database, owner: Uuid) -> Uuid {
+async fn submitted(database: &Database, owner: Uuid, text: &str, at: i64) -> Uuid {
     let submission = database
         .submit_capture(&CaptureRequest {
             user_ref: owner,
             url: REEL_PERMALINK.to_owned(),
-            captured_at: OffsetDateTime::UNIX_EPOCH,
+            captured_at: after_epoch(at),
             issued_at: OffsetDateTime::UNIX_EPOCH,
             client_source: ClientSource::BrowserExtension,
+            text: StatedText::new(text),
             note: None,
             client_idempotency_key: None,
         })
@@ -98,28 +59,9 @@ async fn submitted(database: &Database, owner: Uuid) -> Uuid {
     }
 }
 
-#[expect(
-    clippy::expect_used,
-    reason = "integration-test helper: an unexpected outcome fails the test"
-)]
-async fn resolve(test: &TestDatabase, capture_id: Uuid, answer: &Answer, at: OffsetDateTime) {
-    test.database
-        .resolve_capture_permalink(capture_id, answer, at)
-        .await
-        .expect("the resolution answers");
-}
-
-/// Resolves a fresh capture at `+30 s` with the first fixture and returns its id.
+/// Captures the post with its first text and returns the capture.
 async fn captured_post(test: &TestDatabase, owner: Uuid) -> Uuid {
-    let capture_id = submitted(&test.database, owner).await;
-    resolve(
-        test,
-        capture_id,
-        &Answer::payload(REEL_FIXTURE),
-        after_epoch(30),
-    )
-    .await;
-    capture_id
+    submitted(&test.database, owner, "The first text", 0).await
 }
 
 /// Every fact of the capture, oldest first.
@@ -152,7 +94,7 @@ async fn facts(test: &TestDatabase, capture_id: Uuid) -> Vec<Fact> {
                     .expect("an updated fact decodes")
                     .source
             };
-            Fact { event_type, source }
+            Fact { source }
         })
         .collect()
 }
@@ -255,132 +197,11 @@ async fn the_preimage_bytes_are_fixed() {
 }
 
 #[tokio::test]
-async fn an_unchanged_re_resolution_publishes_nothing() {
-    let test = TestDatabase::create().await.expect("a fresh test database");
-    let capture_id = captured_post(&test, Uuid::now_v7()).await;
-    resolve(
-        &test,
-        capture_id,
-        &Answer::payload(REEL_FIXTURE),
-        after_epoch(90),
-    )
-    .await;
-
-    let published = facts(&test, capture_id).await;
-    assert_eq!(published.len(), 1, "an unchanged answer is not a new fact");
-    test.cleanup().await.expect("cleanup");
-}
-
-#[tokio::test]
-async fn a_deletion_observed_upstream_is_a_later_and_different_updated_fact() {
-    let test = TestDatabase::create().await.expect("a fresh test database");
-    let capture_id = captured_post(&test, Uuid::now_v7()).await;
-    resolve(
-        &test,
-        capture_id,
-        &Answer::new(SurfaceOutcome::Deleted),
-        after_epoch(150),
-    )
-    .await;
-
-    let published = facts(&test, capture_id).await;
-    assert_eq!(published.len(), 2, "captured, then deleted upstream");
-    let deleted = &published[1];
-    assert_eq!(deleted.event_type, "social.source.updated.v1");
-    assert_eq!(
-        deleted.source.upstream_availability,
-        UpstreamAvailability::DeletedUpstream
-    );
-    assert_ne!(
-        deleted.source.content_digest,
-        published[0].source.content_digest
-    );
-    assert_eq!(
-        published[0].source.captured_at.to_wire(),
-        "1970-01-01T00:00:00Z",
-        "a captured fact keeps the capture's own time"
-    );
-    assert_eq!(
-        deleted.source.captured_at.to_wire(),
-        "1970-01-01T00:02:30Z",
-        "the deletion fact is observed when the deletion was observed"
-    );
-    test.cleanup().await.expect("cleanup");
-}
-
-/// Another owner shares the media row, so the row alone does not say what this capture published.
-#[tokio::test]
-async fn a_post_that_is_back_is_a_later_updated_fact() {
-    for another_owner_saw_it_first in [false, true] {
-        let test = TestDatabase::create().await.expect("a fresh test database");
-        let capture_id = captured_post(&test, Uuid::now_v7()).await;
-        let gone = Answer::new(SurfaceOutcome::Deleted);
-        resolve(&test, capture_id, &gone, after_epoch(90)).await;
-        let back = Answer::payload(REEL_FIXTURE);
-        if another_owner_saw_it_first {
-            let other = submitted(&test.database, Uuid::now_v7()).await;
-            resolve(&test, other, &back, after_epoch(120)).await;
-        }
-        resolve(&test, capture_id, &back, after_epoch(150)).await;
-        resolve(&test, capture_id, &back, after_epoch(180)).await;
-
-        let published = facts(&test, capture_id).await;
-        let states = published
-            .iter()
-            .map(|fact| fact.source.upstream_availability)
-            .collect::<Vec<_>>();
-        assert_eq!(
-            states,
-            [
-                UpstreamAvailability::Available,
-                UpstreamAvailability::DeletedUpstream,
-                UpstreamAvailability::Available,
-            ]
-        );
-        assert_eq!(published[2].event_type, "social.source.updated.v1");
-        assert_eq!(
-            published[2].source.captured_at.to_wire(),
-            "1970-01-01T00:02:30Z"
-        );
-        test.cleanup().await.expect("cleanup");
-    }
-}
-
-#[tokio::test]
-async fn the_updated_fact_validates_as_the_contract() {
-    let test = TestDatabase::create().await.expect("a fresh test database");
-    let capture_id = captured_post(&test, Uuid::now_v7()).await;
-    resolve(
-        &test,
-        capture_id,
-        &Answer::new(SurfaceOutcome::Deleted),
-        after_epoch(90),
-    )
-    .await;
-
-    let published = facts(&test, capture_id).await;
-    published[1]
-        .source
-        .validate()
-        .expect("the updated snapshot satisfies every cross-field invariant");
-    assert!(
-        published[1].source.captured_at > published[0].source.captured_at,
-        "Knowledge admits the update as current only when it is observed strictly later"
-    );
-    test.cleanup().await.expect("cleanup");
-}
-
-#[tokio::test]
 async fn a_stale_completion_does_not_link_and_the_new_digest_does() {
     let test = TestDatabase::create().await.expect("a fresh test database");
-    let capture_id = captured_post(&test, Uuid::now_v7()).await;
-    resolve(
-        &test,
-        capture_id,
-        &Answer::new(SurfaceOutcome::Deleted),
-        after_epoch(90),
-    )
-    .await;
+    let owner = Uuid::now_v7();
+    let capture_id = captured_post(&test, owner).await;
+    submitted(&test.database, owner, "The edited text", 90).await;
     let published = facts(&test, capture_id).await;
 
     let stale = test

@@ -130,7 +130,7 @@ async fn link_matching_capture(
     }
     let candidates: Vec<(Uuid, String)> = sqlx::query_as(
         "select c.capture_id, c.canonical_url from instagram_archive.captures c \
-         where c.user_ref = $1 and c.media_id is not null and c.status <> 'tombstoned'",
+         where c.user_ref = $1 and c.status <> 'tombstoned'",
     )
     .bind(owner)
     .fetch_all(&mut *transaction)

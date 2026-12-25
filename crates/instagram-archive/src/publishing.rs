@@ -10,7 +10,7 @@ use ratatoskr_error_contracts::{ErrorCode, WarningEnvelope};
 use ratatoskr_event_envelope::{EventEnvelope, EventPayload};
 use ratatoskr_identifiers::{
     BlobOwner, BlobRef, ContentDigest, DigestAlgorithm, DigestHex, EntityLocalId, Extensions,
-    IdentifierError, MediaType, SafeMessage, TenantRef, WireTimestamp,
+    IdentifierError, MediaType, OperationId, SafeMessage, TenantRef, WireTimestamp,
 };
 use ratatoskr_social_contracts::{
     AcquisitionMethod, CaptureCompleteness, Platform, PostPermalink, PostText, RemovalReason,
@@ -20,6 +20,8 @@ use ratatoskr_social_contracts::{
 use sha2::Digest as _;
 use sqlx::PgConnection;
 use uuid::Uuid;
+
+use crate::capture_text;
 
 mod data_export;
 mod operation_report;
@@ -65,9 +67,6 @@ type OwnMediaPublishRow = (
 /// Why an event could not be built or appended.
 #[derive(Debug, thiserror::Error)]
 pub enum PublishError {
-    /// The capture has no preserved normalized content to publish truthfully.
-    #[error("capture {0} has no publishable normalized record")]
-    NothingToPublish(Uuid),
     /// The stored permalink is not a canonical supported shape.
     #[error("capture {0} stores a non-canonical permalink")]
     InvalidStoredPermalink(Uuid),
@@ -313,7 +312,7 @@ pub enum FactKind {
 
 /// Appends one social-source fact to the outbox inside the caller's open
 /// transaction, so the fact commits or aborts with the state change it
-/// describes. The stored payload is the complete canonical envelope, so a
+/// describes. `operation` hands an operation of the user over to Knowledge, which ends it. The stored payload is the complete canonical envelope, so a
 /// redelivery is byte-identical and consumers need nothing but the row.
 ///
 /// # Errors
@@ -324,8 +323,9 @@ pub async fn append_fact(
     transaction: &mut PgConnection,
     kind: FactKind,
     capture_id: Uuid,
+    operation: Option<OperationId>,
 ) -> Result<Uuid, PublishError> {
-    let snapshot = build_snapshot(transaction, capture_id, kind).await?;
+    let snapshot = build_snapshot(transaction, capture_id).await?;
     let source_uuid = snapshot.social_source_id.to_string();
     // The bare owner uuid: TenantRef's own Display carries the `user:` kind,
     // and the envelope template adds it back itself.
@@ -334,7 +334,7 @@ pub async fn append_fact(
         envelope_value(
             &SocialSourceCaptured {
                 source: snapshot,
-                operation_id: None,
+                operation_id: operation,
                 extensions: Extensions::default(),
             },
             &source_uuid,
@@ -344,7 +344,7 @@ pub async fn append_fact(
         envelope_value(
             &SocialSourceUpdated {
                 source: snapshot,
-                operation_id: None,
+                operation_id: operation,
                 extensions: Extensions::default(),
             },
             &source_uuid,
@@ -441,10 +441,8 @@ where
 
 /// Appends a local removal fact inside the caller's open transaction.
 ///
-/// Unlike an upstream deletion observation, this says only that Ratatoskr no
-/// longer preserves the source. It intentionally works for unresolved
-/// captures too: local removal needs the capture's owner and permalink, not a
-/// provider representation.
+/// It says only that Ratatoskr no longer preserves the source, and nothing about
+/// the post at the provider.
 ///
 /// # Errors
 ///
@@ -511,7 +509,6 @@ pub(crate) async fn append_source_removal_fact(
 async fn build_snapshot(
     connection: &mut PgConnection,
     capture_id: Uuid,
-    kind: FactKind,
 ) -> Result<SocialSourceSnapshot, PublishError> {
     let (owner, canonical_url, acquisition_wire, captured_at): (
         Uuid,
@@ -529,47 +526,22 @@ async fn build_snapshot(
 
     let permalink = crate::permalink::canonicalize(&canonical_url)
         .map_err(|_| PublishError::InvalidStoredPermalink(capture_id))?;
-    let acquisition = acquisition_from_token(capture_id, &acquisition_wire)?;
+    let text = capture_text::current(connection, capture_id).await?;
+    // The extension of the owner read the text from the open post, so the text is what this
+    // capture proves then, whatever the way of the first link was.
+    let acquisition = if text.is_some() {
+        AcquisitionMethod::BrowserExtension
+    } else {
+        acquisition_from_token(capture_id, &acquisition_wire)?
+    };
+    let observed_at = text
+        .as_ref()
+        .map_or(captured_at, |text| captured_at.max(text.captured_at));
+    let mut warnings = vec![media_warning()];
+    if text.is_none() {
+        warnings.push(text_warning());
+    }
 
-    // Normalized content of the newest revision; nothing here is invented.
-    // Media bytes are never archived by this lane yet, so media stays empty
-    // and completeness declares partial with the warning naming the gap.
-    // `observed_at` is when the current state was observed: the newest of the capture's own
-    // time, the current revision's resolution and the projection's last observation (a deletion
-    // upstream appends no revision but moves the projection).
-    let Some((raw_blob_hex, byte_size, upstream_status, observed_at)) =
-        sqlx::query_as::<_, (String, i64, Option<String>, time::OffsetDateTime)>(
-            "select b.blob_ref, b.byte_size, m.upstream_status, \
-                    greatest(c.captured_at, r.resolved_at, m.updated_at) \
-         from instagram_archive.captures c \
-         join instagram_archive.media m on m.media_id = c.media_id \
-         join instagram_archive.media_revisions r on r.revision_id = m.current_revision_id \
-         join instagram_archive.raw_records b on b.raw_record_id = r.raw_record_id \
-         where c.capture_id = $1",
-        )
-        .bind(capture_id)
-        .fetch_optional(&mut *connection)
-        .await
-        .map_err(PublishError::Persistence)?
-    else {
-        return Err(PublishError::NothingToPublish(capture_id));
-    };
-    // A captured fact keeps the capture's own time; an updated fact is observed later.
-    let fact_time = match kind {
-        FactKind::Captured => captured_at,
-        FactKind::Updated => observed_at,
-    };
-
-    let upstream = match upstream_status.as_deref() {
-        Some("available") | None => UpstreamAvailability::Available,
-        Some("deleted") => UpstreamAvailability::DeletedUpstream,
-        Some(_) => UpstreamAvailability::Unavailable,
-    };
-
-    let raw_digest = ContentDigest {
-        algorithm: DigestAlgorithm::Sha256,
-        hex: DigestHex::parse(&raw_blob_hex).map_err(|error| violation(capture_id, &error))?,
-    };
     let mut snapshot = SocialSourceSnapshot {
         social_source_id: parse_source_id(source_identity(owner, &permalink.url), capture_id)?,
         platform: Platform::parse(SOCIAL_PLATFORM)
@@ -582,30 +554,32 @@ async fn build_snapshot(
         owner: owner_ref(owner, capture_id)?,
         author: None,
         published_at: None,
-        captured_at: instant_from_time(fact_time, capture_id)?,
-        // No source that may be archived gives a capture its text. The media row can hold the
-        // caption of a connected account, which is not what this capture proves.
-        text: None,
+        captured_at: instant_from_time(observed_at, capture_id)?,
+        text: text
+            .map(|text| PostText::parse(&text.body))
+            .transpose()
+            .map_err(|_| {
+                PublishError::ContractViolation(capture_id, "the stored text".to_owned())
+            })?,
         media: Vec::new(),
         relations: Vec::new(),
         folders: Vec::new(),
         // Replaced below by the digest of the snapshot itself, which needs every other field.
-        content_digest: raw_digest.clone(),
-        raw_blob: Some(BlobRef {
-            owner_service: BlobOwner::parse(PRODUCER_NAME)
+        content_digest: ContentDigest {
+            algorithm: DigestAlgorithm::Sha256,
+            hex: DigestHex::parse(&crate::hex_encode(&[0; 32]))
                 .map_err(|error| violation(capture_id, &error))?,
-            digest: raw_digest,
-            media_type: MediaType::parse("application/json")
-                .map_err(|error| violation(capture_id, &error))?,
-            length_bytes: u64::try_from(byte_size)
-                .map_err(|error| text_violation(capture_id, error))?,
-        }),
+        },
+        // No provider answered, so there is no raw evidence of one.
+        raw_blob: None,
         acquisition,
         saved_authority: SavedAuthority::ExplicitUserCapture,
         completeness: CaptureCompleteness::Partial,
-        upstream_availability: upstream,
+        // Nobody asked the provider. The contract has no value for that, and no value of it says
+        // that the post is gone; the warning of a link without a text states the gap.
+        upstream_availability: UpstreamAvailability::Available,
         checkpoint: None,
-        warnings: vec![media_warning()],
+        warnings,
         extensions: Extensions::default(),
     };
     snapshot.content_digest = snapshot_content_digest(&snapshot);
@@ -641,7 +615,7 @@ pub(crate) async fn current_content_digest(
     connection: &mut PgConnection,
     capture_id: Uuid,
 ) -> Result<ContentDigest, PublishError> {
-    let snapshot = build_snapshot(connection, capture_id, FactKind::Captured).await?;
+    let snapshot = build_snapshot(connection, capture_id).await?;
     Ok(snapshot.content_digest)
 }
 
@@ -660,6 +634,32 @@ fn media_warning() -> WarningEnvelope {
         field_path: None,
         extensions: Extensions::default(),
     }
+}
+
+#[expect(
+    clippy::expect_used,
+    reason = "static contract literals; a typo fails every publishing test"
+)]
+fn text_warning() -> WarningEnvelope {
+    WarningEnvelope {
+        code: ErrorCode::parse("social.source.text_not_captured")
+            .expect("a static code literal parses"),
+        message: SafeMessage::parse(
+            "Saved link: the text and the current availability of the post are not verified.",
+        )
+        .expect("a static message literal parses"),
+        field_path: None,
+        extensions: Extensions::default(),
+    }
+}
+
+/// The contract identity of the source that a capture of `owner` preserves.
+pub(crate) fn source_id(
+    owner: Uuid,
+    canonical_url: &str,
+    capture_id: Uuid,
+) -> Result<ratatoskr_identifiers::SocialSourceId, PublishError> {
+    parse_source_id(source_identity(owner, canonical_url), capture_id)
 }
 
 fn owner_ref(owner: Uuid, capture_id: Uuid) -> Result<TenantRef, PublishError> {

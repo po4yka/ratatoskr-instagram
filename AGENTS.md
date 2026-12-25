@@ -1,6 +1,6 @@
 # Ratatoskr Instagram Agent Instructions
 
-This repository owns Instagram account integration, explicit captures, public resolution and Data
+This repository owns Instagram account integration, explicit captures and Data
 Export imports. It builds one service, `ratatoskr-instagram-archive`. `README.md` (Project status) and
 `DEVELOPMENT.md` say what runs today. A more specific `AGENTS.md` below may tighten these rules.
 
@@ -120,7 +120,7 @@ cargo test --locked -p ratatoskr-instagram-archive-service  # the service; needs
 ## Ownership
 
 This service owns Instagram account links and credentials, provider and media identity, own-account
-content, captures and their resolution, acquisition and authority, Data Export runs, parser versions
+content, captures and their texts, acquisition and authority, Data Export runs, parser versions
 and raw archives, upstream availability, its inbox and outbox, and references to Knowledge analyses.
 
 It does not own Platform sessions or devices, local collections and tags, analysis or search
@@ -137,14 +137,14 @@ Telegram, or another provider's credentials.
    native Saved membership, and deleting it does not prove a native unsave. No supported API reads the
    native Saved list, so never publish or display that state as known.
 4. When a capability or fact is absent or uncertain, store `unknown` or a partial state.
-5. Use only official APIs and supported public resolution. Do not add server-side browser login,
-   passwords or MFA secrets, cookies, private endpoints, anti-bot bypass, or background crawling
-   outside an official authorized API. An experimental local connector needs its own ADR and security
+5. Use only official APIs, and send no request to the provider for a capture. Do not add server-side
+   browser login, passwords or MFA secrets, cookies, private endpoints, anti-bot bypass, or background
+   crawling outside an official authorized API. An experimental local connector needs its own ADR and security
    scope, and cannot weaken these rules.
-6. Do not bypass privacy, login, age or region controls. Keep the URL, capture time, optional note and
-   an explicit unavailable state instead.
+6. Do not bypass privacy, login, age or region controls. Keep the URL, the capture time, the text
+   that the user sent and the optional note instead.
 7. Missing data is not deletion: hold to absence-in-export never causing deletion, and treat a failed
-   resolution or a partial scan the same way.
+   request or a partial scan the same way.
 8. Tokens stay encrypted and versioned in this service. They never enter an event, a log, an error, a
    client response or another service.
 9. Every account, capture and export is scoped to its internal owner.
@@ -166,7 +166,7 @@ Telegram, or another provider's credentials.
 |---|---|
 | Accounts, OAuth or own media | [Official account](docs/ENGINEERING_RULES.md#official-account-and-oauth) |
 | Capture intake or a client source | [Capture](docs/ENGINEERING_RULES.md#explicit-capture), `docs/CAPABILITY_MATRIX.md` |
-| Public resolution or availability | [Resolution](docs/ENGINEERING_RULES.md#public-resolution-and-availability) |
+| Provider answers or availability | [Provider answers](docs/ENGINEERING_RULES.md#provider-answers-and-availability) |
 | Media bytes or deletion | [Media](docs/ENGINEERING_RULES.md#media), `docs/specs/privacy-deletion.md` |
 | Data Export or reprocessing | [Data Export](docs/ENGINEERING_RULES.md#data-export), `docs/THREAT_MODEL.md` |
 | Identity, schema, events or NATS | [Identity](docs/ENGINEERING_RULES.md#identity-and-deduplication), [Persistence and events](docs/ENGINEERING_RULES.md#persistence-and-events) |
@@ -190,7 +190,7 @@ compatibility, rollout, rollback, privacy, reprocessing or reindexing, and the a
 ## Completion criteria
 
 - The change belongs to the Instagram context, and analysis and article extraction stay delegated.
-- Import and resolution changes have tests with synthetic or redacted fixtures.
+- Import and provider changes have tests with synthetic or redacted fixtures.
 - Contract, schema, telemetry and rollout changes are documented, with `README.md` or an ADR updated
   when provider capability or product semantics change.
 - The gate passes, and an authority or provenance change is not mixed with an unrelated refactor.

@@ -1,6 +1,8 @@
 # Capture intake
 
-How the service accepts an explicit capture of one Instagram permalink: as a command from the broker, which is the one way in. Platform and the clients behind it see the operation reports.
+How the service accepts an explicit capture of one Instagram permalink, with or without the text of the post: as a command from the broker, which is the one way in. Platform and the clients behind it see the operation reports.
+
+A capture sends no request to Instagram or Meta. The service knows of a captured post only its link and the text that the browser extension sent.
 
 ## Canonical permalink
 
@@ -23,7 +25,7 @@ A URL that is not such a permalink is refused with one reason, and it creates no
 ## Identity
 
 - A capture is the pair `(user_ref, canonical_url)`.
-- A second submission of the same pair returns the existing capture with its id, its captured time and its note. A different captured time, note, client source or idempotency key does not change it.
+- A second submission of the same pair returns the existing capture with its id, its captured time and its note. A different captured time, note, client source or idempotency key does not change it. A text is added to it, see below.
 - A different user or a different canonical URL is a different capture.
 - Two equal submissions at the same time both succeed and leave one capture.
 
@@ -43,16 +45,16 @@ A URL that is not such a permalink is refused with one reason, and it creates no
 - The transaction that creates a capture also adds it to the posts that [read-routes.md](read-routes.md) describes.
 - The idempotency key is stored for correlation only. It is never part of the identity.
 
-## Recording an unavailable source
+## The text of a post
 
-The library function that records an unavailable outcome keeps the attempt truthful:
-
-- It appends an availability observation with the kind and the time. A second outcome appends a second observation.
-- A capture in `accepted` or `resolved` becomes `unavailable`. The canonical URL, the captured time and the note stay as they were.
-- It creates no media row and invents no content.
-- An unknown capture id is a not-found error, and nothing is written.
-
-[public-resolution.md](public-resolution.md) describes how the resolver reaches these outcomes.
+- The text comes from the browser extension, which reads it from the page when the user clicks. Only a capture with the acquisition `browser_extension` can carry one. The service ignores a text that another acquisition carries.
+- The contract type limits a text to 65,536 bytes. A text of white space only counts as no text.
+- A text is evidence of the owner who sent it. It is stored with their capture, and no other owner sees it.
+- Each different text of a capture is one row of `capture_texts` with its hash and its `captured_at`. The text with the newest `captured_at` is the current one, and the others are history. Of two texts with one time, the one that arrived later is current.
+- A text that arrives again keeps its row and takes the newer `captured_at`. So an old text that the author restored becomes current again.
+- `captured_at` is the clock of the browser. A clock that is ahead keeps its text current until that time passes or a newer capture passes it.
+- A capture without a text never removes a known text. A saved link gets its text when the owner captures the post with the extension.
+- No log line, metric or error message holds a text.
 
 ## Capture command
 
@@ -68,19 +70,29 @@ Every other method is rejected.
 One transaction does all of this for an accepted command:
 
 - claims the broker inbox;
-- creates or reuses the capture;
-- writes one `capture_operations` row for the operation id, with the command id, the capture and the owner, and `reported_at` unset;
-- makes the capture due for resolution through `next_resolution_at`;
-- appends one `platform.operation.reported.v1` outbox row with a complete `EventEnvelope`, status `queued` and stage `capture_queued`, for tenant `user:<owner>` and correlation `operation:<operation id>`.
+- creates or reuses the capture, and stores the text if there is one;
+- writes one `capture_operations` row for the operation id, with the command id, the capture and the owner;
+- writes the source fact that the table below names, see [social-source-publishing.md](social-source-publishing.md);
+- appends one `platform.operation.reported.v1` outbox row, for tenant `user:<owner>` and correlation `operation:<operation id>`.
+
+| The capture | Its text | Source fact | Report |
+|---|---|---|---|
+| New | Known | `captured`, with the operation id | `running`, stage `analysis` |
+| New | Not known | `captured`, without the operation id | `succeeded`, stage `capture_preserved` |
+| Exists | Known, from this command or an earlier one | `updated`, with the operation id | `running`, stage `analysis` |
+| Exists | Not known | None | `succeeded`, stage `capture_preserved` |
+
+- Both reports name the source as a `social.post`. After the report with the stage `analysis`, Knowledge ends the operation. When it already analysed this text, it answers with the analysis that exists.
+- After the report with the stage `capture_preserved` the operation has ended.
 
 The other rules are:
 
-- A redelivery adds nothing.
-- A second operation for the same permalink gets its own row on the same capture, which keeps its first method and time. If the post did not change, the operation still ends as `succeeded` with stage `capture_preserved`, although no fact is published. If that capture is `unavailable`, it returns to `accepted` with zero resolution attempts.
-- A post that the owner removed comes back when they capture its link again. The capture keeps its id, takes the time and the source of the new request, returns to the list and is resolved again, and the next captured fact is a new one. This holds only for a command that Platform issued after the removal (`issued_at` of the envelope). `captured_at` does not decide it, because it can be the clock of a browser. After more than one removal, the latest one counts. A command that was issued before the removal and arrives after it is rejected and leaves the post removed, also when a privacy deletion erased the capture. Its operation ends as `failed` with `social.source.unavailable`.
+- A redelivery adds nothing, and a known operation id gets no second answer.
+- A second operation for the same permalink gets its own row on the same capture, which keeps its first method and time.
+- A post that the owner removed comes back when they capture its link again. The capture keeps its id, takes the time and the source of the new request, returns to the list, and the next captured fact is a new one. The removal erased the text, so the post has one again only when the new command brings it. This holds only for a command that Platform issued after the removal (`issued_at` of the envelope). `captured_at` does not decide it, because it can be the clock of a browser. After more than one removal, the latest one counts. A command that was issued before the removal and arrives after it is rejected and leaves the post removed, also when a privacy deletion erased the capture. Its operation ends as `failed` with `social.source.unavailable`.
 - A command that names an operation and an owner, but a permalink that the service cannot map, gets one terminal `failed` report with code `social.source.unavailable`, not retryable, in the transaction of its inbox claim. No capture exists, so the report aggregates on the operation.
 - A command that cannot be read or breaks its contract is rejected: the inbox records it and the bus stops delivering it.
 - The counters `instagram_capture_accepted_total`, `instagram_capture_deduplicated_total` and `instagram_capture_rejected_total` count the commands by what they did.
 - A database failure is not a rejection. The inbox claim rolls back, the delivery is retried and no report exists.
 
-Tests: `crates/instagram-archive/tests/permalink.rs`, `crates/instagram-archive/tests/capture.rs`, `crates/instagram-archive/tests/browser_command.rs`, `services/instagram-archive/tests/nats_browser_capture.rs`.
+Tests: `crates/instagram-archive/tests/permalink.rs`, `crates/instagram-archive/tests/capture.rs`, `crates/instagram-archive/tests/capture_text.rs`, `crates/instagram-archive/tests/browser_command.rs`, `services/instagram-archive/tests/browser_capture_e2e.rs`, `services/instagram-archive/tests/nats_browser_capture.rs`.

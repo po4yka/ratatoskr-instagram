@@ -45,7 +45,7 @@ async fn reconciliation_replay_is_idempotent_and_export_absence_is_non_destructi
     let absent_capture = insert_capture(
         &test,
         "https://www.instagram.com/p/SYNTHETIC99/",
-        "resolved",
+        "preserved",
     )
     .await;
     let (store, run_id) = parsed_run(&test, &root, archive).await;
@@ -104,7 +104,7 @@ async fn reconciliation_replay_is_idempotent_and_export_absence_is_non_destructi
     .fetch_one(test.database.pool())
     .await
     .expect("absent capture remains readable");
-    assert_eq!(capture_state, ("resolved".to_owned(), 0, 0));
+    assert_eq!(capture_state, ("preserved".to_owned(), 0, 0));
 
     tokio::fs::remove_dir_all(&root)
         .await
@@ -128,7 +128,7 @@ async fn completeness_report_lists_exact_overlap_differences_and_non_comparable_
         "https://www.instagram.com/p/CAPTURE03/",
         "https://www.instagram.com/stories/synthetic/123/",
     ] {
-        insert_capture(&test, url, "accepted").await;
+        insert_capture(&test, url, "preserved").await;
     }
     let archive = data_export_zip(&[(PATH, json)], CompressionMethod::Deflated)
         .expect("coverage fixture builds");

@@ -25,28 +25,8 @@ pub struct LifecycleMetricDescriptor {
 pub const fn lifecycle_metric_descriptors() -> &'static [LifecycleMetricDescriptor] {
     &[
         LifecycleMetricDescriptor {
-            name: "instagram_media_admission_total",
-            labels: &["outcome", "reason"],
-        },
-        LifecycleMetricDescriptor {
             name: "instagram_deletion_operations_total",
             labels: &["target", "phase", "outcome"],
-        },
-        LifecycleMetricDescriptor {
-            name: "instagram_blob_deletion_attempts_total",
-            labels: &["outcome", "failure_class"],
-        },
-        LifecycleMetricDescriptor {
-            name: "instagram_blob_deletion_pending",
-            labels: &[],
-        },
-        LifecycleMetricDescriptor {
-            name: "instagram_reresolution_attempts_total",
-            labels: &["outcome", "reason"],
-        },
-        LifecycleMetricDescriptor {
-            name: "instagram_reresolution_duration_seconds",
-            labels: &["outcome"],
         },
         LifecycleMetricDescriptor {
             name: "instagram_export_reprocessing_total",
@@ -62,16 +42,10 @@ pub const fn lifecycle_metric_descriptors() -> &'static [LifecycleMetricDescript
 /// Closed lifecycle operation vocabulary used as metric label values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LifecycleOperation {
-    /// Provider-media policy admission.
-    MediaAdmission,
     /// Capture-target owner deletion.
     CaptureDeletion,
     /// Connection-target owner deletion.
     ConnectionDeletion,
-    /// Digest-verified `BlobStore` cleanup.
-    BlobDeletion,
-    /// Public capture re-resolution.
-    ReResolution,
     /// Read-only retained-export reprocessing.
     ExportDryRun,
     /// First mutating retained-export reprocessing pass.
@@ -127,10 +101,6 @@ pub fn record_lifecycle_outcome(
 ) {
     let outcome = outcome.as_str();
     match operation {
-        LifecycleOperation::MediaAdmission => {
-            counter!("instagram_media_admission_total", "outcome" => outcome, "reason" => "bounded")
-                .increment(1);
-        }
         LifecycleOperation::CaptureDeletion | LifecycleOperation::ConnectionDeletion => {
             let target = if operation == LifecycleOperation::CaptureDeletion {
                 "capture"
@@ -144,26 +114,6 @@ pub fn record_lifecycle_outcome(
                 "outcome" => outcome,
             )
             .increment(1);
-        }
-        LifecycleOperation::BlobDeletion => {
-            counter!(
-                "instagram_blob_deletion_attempts_total",
-                "outcome" => outcome,
-                "failure_class" => "bounded",
-            )
-            .increment(1);
-        }
-        LifecycleOperation::ReResolution => {
-            counter!(
-                "instagram_reresolution_attempts_total",
-                "outcome" => outcome,
-                "reason" => "bounded",
-            )
-            .increment(1);
-            if let Some(duration) = duration {
-                histogram!("instagram_reresolution_duration_seconds", "outcome" => outcome)
-                    .record(duration.as_secs_f64());
-            }
         }
         LifecycleOperation::ExportDryRun => {
             record_export_reprocessing("dry_run", outcome, duration);
@@ -196,12 +146,6 @@ fn record_export_reprocessing(
         )
         .record(duration.as_secs_f64());
     }
-}
-
-/// Updates the bounded count of durable blob deletion tasks still pending.
-pub fn record_pending_blob_deletions(count: u64) {
-    let value = f64::from(u32::try_from(count).unwrap_or(u32::MAX));
-    gauge!("instagram_blob_deletion_pending").set(value);
 }
 
 /// Closed Data Export pipeline stage label.

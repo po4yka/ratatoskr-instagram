@@ -4,10 +4,8 @@
 > Last reviewed: 2026-12-23
 
 Implementation plan items 1–9 are implemented. The official account lane, own-media scheduler,
-authenticated Data Export lane, media-byte retention, blob deletion, re-resolution, and reprocessing
-mutation are disabled by default. The service binary has no worker for media retention, blob
-deletion, privacy deletion or re-resolution yet, so their settings enable nothing on their own. Data
-Export stores the exact ZIP before processing, uses parser
+authenticated Data Export lane, and reprocessing mutation are disabled by default. The service binary
+has no worker for privacy deletion yet. Data Export stores the exact ZIP before processing, uses parser
 `instagram-saved-posts-json-v1`, and reports capture/export gaps without deletion inference. Only
 synthetic/redacted export and reprocessing compatibility has been verified.
 
@@ -61,7 +59,7 @@ RATATOSKR__BUS__URL=nats://127.0.0.1:14225 cargo run -p ratatoskr-instagram-arch
 # product plane on 127.0.0.1:8095: GET /v1/instagram/*, POST/GET /v1/data-exports
 ```
 
-`deploy/systemd/instagram.conf.example` is the operator example: the loopback listeners `127.0.0.1:9082` and `127.0.0.1:8095`, the database URL, the bus URL with `RATATOSKR__BUS__NKEY_SEED_PATH=/etc/ratatoskr/instagram.nkey`, and the public-resolution keys. `services/instagram-archive/tests/boot.rs::the_shipped_example_loads` loads it through the configuration loader, so it cannot rot. `deploy/systemd/ratatoskr-instagram.service` is the unit, and `services/instagram-archive/tests/unit_file.rs` compares it with the example. A Meta app access token with `instagram_oembed` access, stored in the file `ACCESS_TOKEN_PATH` names, is an external prerequisite that this repository cannot provision; without it the process refuses to start with a bus configured.
+`deploy/systemd/instagram.conf.example` is the operator example: the loopback listeners `127.0.0.1:9082` and `127.0.0.1:8095`, the database URL, and the bus URL with `RATATOSKR__BUS__NKEY_SEED_PATH=/etc/ratatoskr/instagram.nkey`. `services/instagram-archive/tests/boot.rs::the_shipped_example_loads` loads it through the configuration loader, so it cannot rot. `deploy/systemd/ratatoskr-instagram.service` is the unit, and `services/instagram-archive/tests/unit_file.rs` compares it with the example. A capture needs no token of Meta.
 
 A removal fact (`social.source.removed.v1`) is published again until Knowledge acknowledges it (XR-021 CONTRACTS.md R5-11). `RATATOSKR__TOMBSTONE__RESEND_AFTER_SECONDS` (default 600, 30 to 86400) and `RATATOSKR__TOMBSTONE__RESEND_CAP_SECONDS` (default 21600, at most 604800) set the timing; the process verifies the Edge-provisioned durable `ratatoskr_instagram_deletion_acks` on `ratatoskr_events` before it reports ready, so a local run against the bare `-js` fixture needs that durable created first (filter `evt.knowledge.deletion.acknowledged.v1`, explicit acknowledgement, 30 second ack wait). `services/instagram-archive/tests/deletion_acks.rs` runs the round trip against a private broker that enforces the shipped stanza, with the events stream's duplicate window shortened to 200 ms so a test can see the second copy of a message id.
 
@@ -97,11 +95,8 @@ entry, path, ratio, poll, and batch limit is configured under the same prefix; d
 HTTP/parser behavior are documented in `README.md`. Roots must be private and service-owned. Do not
 enable the lane until retention/access policy and owner-bound credentials are provisioned.
 
-Item-9 capabilities use four closed prefixes. `MEDIA_RETENTION` requires object bytes, owner bytes,
-and URL-lifetime ceilings; `BLOB_DELETION` requires poll, batch, and attempt ceilings;
-`RE_RESOLUTION` requires recency, item, request, response-byte, duration, concurrency, and provider
-call budgets; `REPROCESSING` requires a maximum item count per invocation. Each section stays
-disabled unless its `ENABLED=true` and every companion value is explicitly finite and nonzero.
+`REPROCESSING` requires a maximum item count per invocation. It stays disabled unless `ENABLED=true`
+and that value is finite and nonzero.
 
 Parser reprocessing is an operator process mode, not HTTP:
 
@@ -115,13 +110,12 @@ stderr. Exit codes are `0` success, `1` operational/integrity failure, `2` inval
 invalid configuration. Apply requires `RATATOSKR__REPROCESSING__ENABLED=true`; dry-run remains
 read-only. Legacy monolith import is intentionally absent and belongs to fleet cutover.
 
-Roll out against a freshly created development database with all four item-9 flags off. Verify
-deletion/outbox/blob convergence and a reprocessing dry-run first, then enable one bounded worker
-(once the service has it) or the apply lane at a time while watching the closed lifecycle metrics.
+Roll out against a freshly created development database with reprocessing off. Verify a dry-run
+first, then enable the apply lane while watching the closed lifecycle metrics.
 The Instagram outbox is the
 producer evidence boundary; Knowledge must independently prove consumption of deletion requests.
-Rollback disables the workers and CLI apply, leaving committed audit, outbox, checkpoint, and blob
-tasks intact for safe replay. There is no down migration: development databases are recreated from
+Rollback disables the CLI apply, leaving committed audit, outbox and checkpoints intact for safe
+replay. There is no down migration: development databases are recreated from
 the single prior `schema.sql`, and parser rollback is another explicit supported reprocessing run.
 
 The deterministic hostile/property suite is part of `cargo test`. With local nightly and
@@ -140,21 +134,19 @@ stream and that consumer. The Instagram identity must not receive broad `$JS.API
 While the service cannot authenticate, connect, or obtain the fixed consumer, it serves its product API,
 is not ready and tries again.
 
-A configured bus also requires the public-resolution surface: set
-`RATATOSKR__PUBLIC_RESOLUTION__ACCESS_TOKEN_PATH` to the absolute path of the file holding the Meta
-app access token (exit 78 otherwise; `check-config` reads the file too). The same identity must be
+The same identity must be
 allowed to publish `evt.platform.operation.reported.v1` and
 `evt.social.source.{captured,updated,removed}.v1`; a denied publish is silent for the client, so a
 stuck outbox means: check the NATS server log for a `Publish Violation`, and `/health/ready` says so with a failing `outbox` check once the oldest unpublished row has failed three times, or has failed and is older than 300 seconds (the relay keeps retrying and the process does not exit; the check passes again after the row is delivered). An envelope larger than the broker's `max_payload` minus 1 KiB can never be delivered: its row gets `undeliverable_at`, the gauge `instagram_outbox_undeliverable` counts it, and it never affects readiness. Without a bus nothing
-publishes and outbox rows stay unpublished (they are never marked delivered). If a consumer,
-the outbox relay or the capture resolver stops, readiness fails and the task starts again. `tests/browser_capture_e2e.rs` runs one permalink through the real consumer, the
-resolver (over a fake surface) and the JetStream relay against the isolated NATS fixture.
+publishes and outbox rows stay unpublished (they are never marked delivered). If a consumer
+or the outbox relay stops, readiness fails and the task starts again. `tests/browser_capture_e2e.rs` runs one permalink with a text through the real
+consumer and the JetStream relay against the isolated NATS fixture.
 
 ## Workflow
 
 1. Verify the capability exists for the connected account type and current granted scopes.
 2. Record acquisition method and saved authority explicitly.
-3. Resolve only public content through supported official mechanisms; preserve unavailable/private state.
+3. Send no provider request for a capture; ask only the official API, about the own account.
 4. Store raw export/capture evidence before normalization and preserve unknown records.
 5. Test privacy, expiry, replay, importer limits, media policy, and no-cookie/no-hidden-API invariants.
 

@@ -11,7 +11,7 @@ use ratatoskr_instagram_archive::Database;
 use ratatoskr_instagram_archive::test_support::{TestDatabase, admin_url};
 
 /// The relations README.md's planned data model declares, no more, no fewer.
-const DECLARED_TABLES: [&str; 37] = [
+const DECLARED_TABLES: [&str; 34] = [
     "accounts",
     "account_capabilities",
     "account_credential_audit",
@@ -28,6 +28,7 @@ const DECLARED_TABLES: [&str; 37] = [
     "own_media_sync_items",
     "own_media_authority",
     "captures",
+    "capture_texts",
     "capture_operations",
     "capture_analysis_links",
     "capture_notes",
@@ -38,15 +39,11 @@ const DECLARED_TABLES: [&str; 37] = [
     "export_records",
     "export_completeness_reports",
     "raw_records",
-    "availability_observations",
     "outbox",
     "inbox",
     "deletion_operations",
     "deletion_effects",
     "local_source_removals",
-    "blob_deletion_tasks",
-    "reresolution_runs",
-    "reresolution_items",
     "export_reprocessing_runs",
     "export_reprocessing_items",
 ];
@@ -312,20 +309,17 @@ async fn fresh_apply_creates_exactly_the_declared_relations() {
 }
 
 #[tokio::test]
-async fn lifecycle_schema_exposes_policy_deletion_reresolution_and_reprocessing_state() {
+async fn lifecycle_schema_exposes_deletion_and_reprocessing_state() {
     let test = TestDatabase::create().await.expect("a fresh test database");
     let pool = test.database.pool();
 
     let tables = archive_tables(pool).await;
     let required = [
-        "blob_deletion_tasks",
         "deletion_effects",
         "deletion_operations",
         "export_reprocessing_items",
         "export_reprocessing_runs",
         "local_source_removals",
-        "reresolution_items",
-        "reresolution_runs",
     ];
     let missing: Vec<&str> = required
         .into_iter()
@@ -334,29 +328,6 @@ async fn lifecycle_schema_exposes_policy_deletion_reresolution_and_reprocessing_
     assert!(
         missing.is_empty(),
         "item-9 lifecycle tables are missing: {missing:?}"
-    );
-
-    let media_columns: Vec<(String,)> = sqlx::query_as(
-        "select column_name from information_schema.columns \
-         where table_schema = 'instagram_archive' and table_name = 'media' \
-         and column_name = any($1) order by column_name",
-    )
-    .bind(vec![
-        "retention_class",
-        "retention_deadline",
-        "retention_reason",
-    ])
-    .fetch_all(pool)
-    .await
-    .expect("the media policy column query must answer");
-    assert_eq!(
-        media_columns,
-        vec![
-            ("retention_class".to_owned(),),
-            ("retention_deadline".to_owned(),),
-            ("retention_reason".to_owned(),),
-        ],
-        "media retention policy state must be explicit"
     );
 
     test.cleanup().await.expect("cleanup must drop");
@@ -414,7 +385,7 @@ async fn unknown_acquisition_method_is_refused_and_documented_values_are_accepte
         .bind("carrier_pigeon")
         .bind("explicit_user_capture")
         .bind("ios_share_extension")
-        .bind("accepted")
+        .bind("preserved")
         .execute(pool)
         .await;
     let error = refused.expect_err("an unknown acquisition method must be refused");
@@ -433,7 +404,7 @@ async fn unknown_acquisition_method_is_refused_and_documented_values_are_accepte
             .bind(acquisition)
             .bind("explicit_user_capture")
             .bind("ios_share_extension")
-            .bind("accepted")
+            .bind("preserved")
             .execute(pool)
             .await;
         assert!(
@@ -450,7 +421,7 @@ async fn unknown_acquisition_method_is_refused_and_documented_values_are_accepte
             .bind("share_extension")
             .bind(authority)
             .bind("browser_extension")
-            .bind("accepted")
+            .bind("preserved")
             .execute(pool)
             .await;
         assert!(
@@ -490,7 +461,7 @@ async fn public_resolution_is_accepted_on_provenance_tables() {
         .bind("public_resolution")
         .bind("explicit_user_capture")
         .bind("telegram")
-        .bind("accepted")
+        .bind("preserved")
         .execute(pool)
         .await;
     assert!(
@@ -540,7 +511,7 @@ async fn insert_capture(
         .bind("share_extension")
         .bind("explicit_user_capture")
         .bind("ios_share_extension")
-        .bind("accepted")
+        .bind("preserved")
         .execute(pool)
         .await
 }
@@ -610,7 +581,7 @@ async fn captures_carry_a_nullable_client_idempotency_key() {
     .bind("share_extension")
     .bind("explicit_user_capture")
     .bind("ios_share_extension")
-    .bind("accepted")
+    .bind("preserved")
     .bind("018f1a2b-3c4d-5e6f-8a9b-0c1d2e3f4a5b")
     .execute(pool)
     .await

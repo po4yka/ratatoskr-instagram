@@ -200,14 +200,13 @@ async fn parser_omission_never_deletes_existing_capture_source_media_or_prior_ev
         .expect("current revision links");
     sqlx::query(
         "insert into instagram_archive.captures \
-         (capture_id, user_ref, media_id, canonical_url, acquisition_method, saved_authority, \
-          client_source, status, captured_at) values ($1, $2, $3, \
+         (capture_id, user_ref, canonical_url, acquisition_method, saved_authority, \
+          client_source, status, captured_at) values ($1, $2, \
           'https://www.instagram.com/p/OMISSION1/', 'data_export', 'export_observation', \
-          'browser_extension', 'resolved', now())",
+          'browser_extension', 'preserved', now())",
     )
     .bind(uuid::Uuid::now_v7())
     .bind(owner)
-    .bind(media_id)
     .execute(test.database.pool())
     .await
     .expect("existing capture projection stores");

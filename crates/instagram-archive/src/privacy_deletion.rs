@@ -50,6 +50,8 @@ pub enum OwnedDataClass {
     OwnMediaAuthority,
     /// `instagram_archive.captures`.
     Captures,
+    /// `instagram_archive.capture_texts`.
+    CaptureTexts,
     /// `instagram_archive.capture_operations`.
     CaptureOperations,
     /// `instagram_archive.capture_analysis_links`.
@@ -70,8 +72,6 @@ pub enum OwnedDataClass {
     ExportCompletenessReports,
     /// `instagram_archive.raw_records`.
     RawRecords,
-    /// `instagram_archive.availability_observations`.
-    AvailabilityObservations,
     /// `instagram_archive.outbox`.
     Outbox,
     /// `instagram_archive.inbox`.
@@ -82,24 +82,12 @@ pub enum OwnedDataClass {
     DeletionEffects,
     /// `instagram_archive.local_source_removals`.
     LocalSourceRemovals,
-    /// `instagram_archive.blob_deletion_tasks`.
-    BlobDeletionTasks,
-    /// `instagram_archive.reresolution_runs`.
-    ReresolutionRuns,
-    /// `instagram_archive.reresolution_items`.
-    ReresolutionItems,
     /// `instagram_archive.export_reprocessing_runs`.
     ExportReprocessingRuns,
     /// `instagram_archive.export_reprocessing_items`.
     ExportReprocessingItems,
     /// An immutable Data Export archive object.
     DataExportArchiveBlob,
-    /// Provider media bytes admitted by retention policy.
-    ProviderMediaBlob,
-    /// A retained raw provider response object.
-    RawResponseBlob,
-    /// A separately authorized user-upload object.
-    UserUploadBlob,
 }
 
 impl OwnedDataClass {
@@ -123,6 +111,7 @@ impl OwnedDataClass {
             Self::OwnMediaSyncItems => "table:own_media_sync_items",
             Self::OwnMediaAuthority => "table:own_media_authority",
             Self::Captures => "table:captures",
+            Self::CaptureTexts => "table:capture_texts",
             Self::CaptureOperations => "table:capture_operations",
             Self::CaptureAnalysisLinks => "table:capture_analysis_links",
             Self::CaptureNotes => "table:capture_notes",
@@ -133,30 +122,20 @@ impl OwnedDataClass {
             Self::ExportRecords => "table:export_records",
             Self::ExportCompletenessReports => "table:export_completeness_reports",
             Self::RawRecords => "table:raw_records",
-            Self::AvailabilityObservations => "table:availability_observations",
             Self::Outbox => "table:outbox",
             Self::Inbox => "table:inbox",
             Self::DeletionOperations => "table:deletion_operations",
             Self::DeletionEffects => "table:deletion_effects",
             Self::LocalSourceRemovals => "table:local_source_removals",
-            Self::BlobDeletionTasks => "table:blob_deletion_tasks",
-            Self::ReresolutionRuns => "table:reresolution_runs",
-            Self::ReresolutionItems => "table:reresolution_items",
             Self::ExportReprocessingRuns => "table:export_reprocessing_runs",
             Self::ExportReprocessingItems => "table:export_reprocessing_items",
             Self::DataExportArchiveBlob => "blob:data_export_archive",
-            Self::ProviderMediaBlob => "blob:provider_media",
-            Self::RawResponseBlob => "blob:raw_response",
-            Self::UserUploadBlob => "blob:user_upload",
         }
     }
 
     fn audit_key(self) -> &'static str {
         match self {
             Self::DataExportArchiveBlob => "data_export_archive_blob",
-            Self::ProviderMediaBlob => "provider_media_blob",
-            Self::RawResponseBlob => "raw_response_blob",
-            Self::UserUploadBlob => "user_upload_blob",
             _ => match self.key().strip_prefix("table:") {
                 Some(key) => key,
                 None => "invalid_class",
@@ -371,19 +350,13 @@ impl<'a> DeletionStore<'a> {
             .await
             .map_err(PersistenceError::Query)?;
         }
-        let pending_blob_tasks = apply::apply_target_rows(&mut transaction, request).await?;
+        apply::apply_target_rows(&mut transaction, request).await?;
         sqlx::query(
             "update instagram_archive.deletion_operations \
-             set state = $2, updated_at = now(), \
-                 finished_at = case when $2 = 'complete' then now() else null end \
+             set state = 'complete', updated_at = now(), finished_at = now() \
              where operation_id = $1",
         )
         .bind(request.operation_id)
-        .bind(if pending_blob_tasks > 0 {
-            "pending_blob_deletion"
-        } else {
-            "complete"
-        })
         .execute(&mut *transaction)
         .await
         .map_err(PersistenceError::Query)?;
@@ -417,7 +390,7 @@ async fn load_existing(
     if user_ref != request.user_ref || target_kind != expected_kind || target_id != expected_id {
         return Err(PrivacyDeletionError::OperationConflict);
     }
-    if state != "complete" && state != "pending_blob_deletion" {
+    if state != "complete" {
         return Err(PrivacyDeletionError::OperationConflict);
     }
     let stored: Vec<(String, String, i64)> = sqlx::query_as(
