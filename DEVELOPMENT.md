@@ -56,7 +56,7 @@ byte-identical to `.github/workflows/ci.yml`.
 docker compose up -d
 RATATOSKR__BUS__URL=nats://127.0.0.1:14225 cargo run -p ratatoskr-instagram-archive-service
 # operator plane on 127.0.0.1:9082: /health/live /health/ready /metrics /version
-# product plane on 127.0.0.1:8095: GET /v1/instagram/*, POST/GET /v1/data-exports
+# product plane on 127.0.0.1:8095: GET /v1/instagram/*, GET /v1/capabilities, POST /v1/data-exports
 ```
 
 `deploy/systemd/instagram.conf.example` is the operator example: the loopback listeners `127.0.0.1:9082` and `127.0.0.1:8095`, the database URL, and the bus URL with `RATATOSKR__BUS__NKEY_SEED_PATH=/etc/ratatoskr/instagram.nkey`. `services/instagram-archive/tests/boot.rs::the_shipped_example_loads` loads it through the configuration loader, so it cannot rot. `deploy/systemd/ratatoskr-instagram.service` is the unit, and `services/instagram-archive/tests/unit_file.rs` compares it with the example. The service needs no token of Meta.
@@ -70,11 +70,11 @@ invalid). Both listeners bind loopback only; the product plane trusts its caller
 `user_ref` because user authentication lives in `ratatoskr-platform`, so opening it beyond loopback
 is a deployment decision to make together with that boundary moving.
 
-Data Export requires `RATATOSKR__DATA_EXPORT__ENABLED=true`, absolute disjoint
-`BLOB_ROOT` and `STAGING_ROOT`, and `BEARER_TOKENS=owner-uuid:opaque-token[,..]`. Every archive,
-entry, path, ratio, poll, and batch limit is configured under the same prefix; defaults and exact
-HTTP/parser behavior are documented in `README.md`. Roots must be private and service-owned. Do not
-enable the lane until retention/access policy and owner-bound credentials are provisioned.
+Data Export requires `RATATOSKR__DATA_EXPORT__ENABLED=true` and absolute disjoint
+`BLOB_ROOT` and `STAGING_ROOT`. Every archive,
+entry, path, ratio, poll, and batch limit is configured under the same prefix; defaults and the exact
+HTTP and parser behavior are in `README.md` and `docs/specs/data-export-import.md`. Roots must be private and service-owned. Do not
+enable the lane until the retention and access policy is decided.
 
 `REPROCESSING` requires a maximum item count per invocation. It stays disabled unless `ENABLED=true`
 and that value is finite and nonzero.

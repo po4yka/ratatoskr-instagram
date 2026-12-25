@@ -253,13 +253,22 @@ impl Refusal {
 impl IntoResponse for Refusal {
     fn into_response(self) -> Response {
         let (status, code, message) = self.parts();
-        let retryable = matches!(self, Self::Unavailable);
-        match (ErrorCode::parse(code), SafeMessage::parse(message)) {
-            (Ok(code), Ok(message)) => {
-                let envelope = ErrorEnvelope::new(code, message, retryable);
-                (status, Json(envelope)).into_response()
-            }
-            _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        envelope(status, code, message, matches!(self, Self::Unavailable))
+    }
+}
+
+/// An answer with a contract error envelope.
+pub(crate) fn envelope(
+    status: StatusCode,
+    code: &'static str,
+    message: &'static str,
+    retryable: bool,
+) -> Response {
+    match (ErrorCode::parse(code), SafeMessage::parse(message)) {
+        (Ok(code), Ok(message)) => {
+            let envelope = ErrorEnvelope::new(code, message, retryable);
+            (status, Json(envelope)).into_response()
         }
+        _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }

@@ -2,10 +2,11 @@
 
 use ratatoskr_error_contracts::{ErrorCode, WarningEnvelope};
 use ratatoskr_identifiers::{
-    BlobRef, ContentDigest, DigestAlgorithm, DigestHex, EntityLocalId, Extensions, SafeMessage,
+    BlobRef, ContentDigest, DigestAlgorithm, DigestHex, EntityLocalId, Extensions, IdentifierError,
+    SafeMessage,
 };
 use ratatoskr_social_contracts::{
-    AcquisitionMethod, CaptureCompleteness, Platform, PostPermalink, SavedAuthority,
+    AcquisitionMethod, CaptureCompleteness, Platform, PostPermalink, PostText, SavedAuthority,
     SocialSourceCaptured, SocialSourceSnapshot, SocialSourceUpdated, UpstreamAvailability,
 };
 use sqlx::PgConnection;
@@ -13,106 +14,110 @@ use uuid::Uuid;
 
 use super::{
     FactKind, PublishError, SOCIAL_PLATFORM, envelope_value_at, export_source_identity,
-    instant_from_time, owner_ref, parse_source_id, text_violation, violation,
+    instant_from_time, owner_ref, parse_source_id, snapshot_content_digest, text_violation,
+    violation,
 };
 
-/// Appends one owner-scoped observation unless the exact normalized digest
-/// has already been published for this owner/source pair.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the caller passes each stored evidence field explicitly into the contract builder"
-)]
-pub(crate) async fn append_fact(
-    transaction: &mut PgConnection,
-    media_id: Uuid,
-    owner: Uuid,
-    provider_media_id: &str,
-    permalink: &str,
-    semantic_digest: &str,
-    archive: BlobRef,
-    observed_at: time::OffsetDateTime,
-) -> Result<bool, PublishError> {
-    let source_id = export_source_identity(owner, provider_media_id);
-    let source_uuid = source_id.to_string();
-    let prior: Vec<Option<String>> = sqlx::query_scalar(
-        "select payload #>> '{payload,source,content_digest,hex}'
-         from instagram_archive.outbox
-         where aggregate_type = 'media' and aggregate_id = $1
-           and subject in ('evt.social.source.captured.v1', 'evt.social.source.updated.v1')",
-    )
-    .bind(source_id)
-    .fetch_all(&mut *transaction)
-    .await?;
-    if prior
-        .iter()
-        .any(|digest| digest.as_deref() == Some(semantic_digest))
-    {
-        return Ok(false);
+/// What the exports of one owner say about a post.
+#[derive(Debug, Clone)]
+pub(crate) struct ObservedPost {
+    pub(crate) owner: Uuid,
+    pub(crate) media_id: Uuid,
+    pub(crate) provider_id: String,
+    pub(crate) permalink: String,
+    pub(crate) text: Option<String>,
+    /// The archive that gave the observation.
+    pub(crate) archive: BlobRef,
+    /// When the service received that archive.
+    pub(crate) observed_at: time::OffsetDateTime,
+}
+
+impl ObservedPost {
+    /// The digest of what a fact about this post states.
+    pub(crate) fn digest(&self) -> Result<String, PublishError> {
+        Ok(self.snapshot()?.content_digest.hex.to_string())
     }
-    let kind = if prior.is_empty() {
-        FactKind::Captured
-    } else {
-        FactKind::Updated
-    };
-    let snapshot = SocialSourceSnapshot {
-        social_source_id: parse_source_id(source_id, media_id)?,
-        platform: Platform::parse(SOCIAL_PLATFORM).map_err(|error| violation(media_id, &error))?,
-        external_post_id: EntityLocalId::parse(provider_media_id)
-            .map_err(|error| violation(media_id, &error))?,
-        permalink: Some(
-            PostPermalink::parse(permalink).map_err(|error| violation(media_id, &error))?,
-        ),
-        owner: owner_ref(owner, media_id)?,
-        author: None,
-        published_at: None,
-        captured_at: instant_from_time(observed_at, media_id)?,
-        text: None,
-        media: Vec::new(),
-        relations: Vec::new(),
-        folders: Vec::new(),
-        content_digest: ContentDigest {
-            algorithm: DigestAlgorithm::Sha256,
-            hex: DigestHex::parse(semantic_digest).map_err(|error| violation(media_id, &error))?,
-        },
-        raw_blob: Some(archive),
-        acquisition: AcquisitionMethod::DataExport,
-        saved_authority: SavedAuthority::ExportObservation,
-        completeness: CaptureCompleteness::Partial,
-        upstream_availability: UpstreamAvailability::Available,
-        checkpoint: None,
-        warnings: vec![partial_warning()],
-        extensions: Extensions::default(),
-    };
-    snapshot
-        .validate()
-        .map_err(|error| text_violation(media_id, error))?;
-    let owner_value = owner.to_string();
-    let occurred_at = instant_from_time(observed_at, media_id)?;
-    let payload_value = if kind == FactKind::Captured {
-        envelope_value_at(
-            &SocialSourceCaptured {
-                source: snapshot,
-                operation_id: None,
-                extensions: Extensions::default(),
+
+    /// Queues the fact in the caller's transaction.
+    pub(crate) async fn append_fact(
+        &self,
+        transaction: &mut PgConnection,
+        kind: FactKind,
+    ) -> Result<(), PublishError> {
+        let source = self.snapshot()?;
+        let source_id = export_source_identity(self.owner, &self.provider_id);
+        let source_uuid = source_id.to_string();
+        let owner = self.owner.to_string();
+        let occurred_at = source.captured_at;
+        let extensions = Extensions::default();
+        let envelope = match kind {
+            FactKind::Captured => envelope_value_at(
+                &SocialSourceCaptured {
+                    source,
+                    operation_id: None,
+                    extensions,
+                },
+                &source_uuid,
+                &owner,
+                occurred_at,
+            ),
+            FactKind::Updated => envelope_value_at(
+                &SocialSourceUpdated {
+                    source,
+                    operation_id: None,
+                    extensions,
+                },
+                &source_uuid,
+                &owner,
+                occurred_at,
+            ),
+        }?;
+        super::outbox::append(transaction, "media", source_id, envelope).await?;
+        Ok(())
+    }
+
+    fn snapshot(&self) -> Result<SocialSourceSnapshot, PublishError> {
+        let media_id = self.media_id;
+        let refused = |error: IdentifierError| violation(media_id, &error);
+        let source_id = export_source_identity(self.owner, &self.provider_id);
+        let mut snapshot = SocialSourceSnapshot {
+            social_source_id: parse_source_id(source_id, media_id)?,
+            platform: Platform::parse(SOCIAL_PLATFORM).map_err(refused)?,
+            external_post_id: EntityLocalId::parse(&self.provider_id).map_err(refused)?,
+            permalink: Some(PostPermalink::parse(&self.permalink).map_err(refused)?),
+            owner: owner_ref(self.owner, media_id)?,
+            author: None,
+            published_at: None,
+            captured_at: instant_from_time(self.observed_at, media_id)?,
+            text: self
+                .text
+                .as_deref()
+                .map(PostText::parse)
+                .transpose()
+                .map_err(refused)?,
+            media: Vec::new(),
+            relations: Vec::new(),
+            folders: Vec::new(),
+            // Replaced below, as for a capture.
+            content_digest: ContentDigest {
+                algorithm: DigestAlgorithm::Sha256,
+                hex: DigestHex::parse(&crate::hex_encode(&[0; 32])).map_err(refused)?,
             },
-            &source_uuid,
-            &owner_value,
-            occurred_at,
-        )?
-    } else {
-        envelope_value_at(
-            &SocialSourceUpdated {
-                source: snapshot,
-                operation_id: None,
-                extensions: Extensions::default(),
-            },
-            &source_uuid,
-            &owner_value,
-            occurred_at,
-        )?
-    };
-    let queued = super::outbox::append(transaction, "media", source_id, payload_value).await?;
-    Ok(queued.is_some())
+            raw_blob: Some(self.archive.clone()),
+            acquisition: AcquisitionMethod::DataExport,
+            saved_authority: SavedAuthority::ExportObservation,
+            completeness: CaptureCompleteness::Partial,
+            upstream_availability: UpstreamAvailability::Available,
+            checkpoint: None,
+            warnings: vec![partial_warning()],
+            extensions: Extensions::default(),
+        };
+        snapshot.content_digest = snapshot_content_digest(&snapshot);
+        snapshot
+            .validate()
+            .map_err(|error| text_violation(media_id, error))?;
+        Ok(snapshot)
+    }
 }
 
 #[expect(

@@ -1,8 +1,7 @@
 //! The one insert into the outbox that `ratatoskr-service-runtime` relays.
 //!
 //! The crate can queue a message itself, but this service writes two columns of its own in the same
-//! statement: the unique content key of imported media covers them, and a second statement would turn its
-//! conflict into an error.
+//! statement.
 
 use ratatoskr_service_runtime::{Inbox, Outbox, SchemaName};
 use sqlx::PgConnection;
@@ -15,19 +14,18 @@ use crate::Database;
 const SCHEMA: &str = "instagram_archive";
 
 /// Queues a complete canonical envelope for `evt.<event_type>` in the caller's transaction, under the
-/// event id of the envelope. Returns `None` when the same content is already queued.
+/// event id of the envelope, and returns that id.
 pub(super) async fn append(
     transaction: &mut PgConnection,
     aggregate_type: &'static str,
     aggregate_id: Uuid,
     envelope: serde_json::Value,
-) -> Result<Option<Uuid>, PublishError> {
+) -> Result<Uuid, PublishError> {
     let event_id = envelope_event_id(&envelope)?;
-    let inserted = sqlx::query(
+    sqlx::query(
         "insert into instagram_archive.outbox \
          (message_id, subject, payload, aggregate_type, aggregate_id) \
-         values ($1, 'evt.' || ($2::jsonb ->> 'event_type'), $2, $3, $4) \
-         on conflict do nothing",
+         values ($1, 'evt.' || ($2::jsonb ->> 'event_type'), $2, $3, $4)",
     )
     .bind(event_id)
     .bind(envelope)
@@ -35,7 +33,7 @@ pub(super) async fn append(
     .bind(aggregate_id)
     .execute(transaction)
     .await?;
-    Ok((inserted.rows_affected() == 1).then_some(event_id))
+    Ok(event_id)
 }
 
 impl Database {

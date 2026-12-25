@@ -7,8 +7,9 @@ use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use super::{ImportError, ReceiptError, decode_blob_ref};
-use crate::{PersistenceError, library, permalink, publishing};
+use super::{ImportError, ReceiptError, decode_blob_ref, operations, posts};
+use crate::publishing::{ObservedPost, source_identity};
+use crate::{PersistenceError, library, permalink};
 
 /// Honest boundary attached to every completeness report.
 pub(super) const AUTHORITY_DISCLAIMER: &str = "An export is one observation; it does not prove complete account history or Instagram native Saved membership, and absence does not prove unsave or deletion.";
@@ -59,7 +60,15 @@ impl CompletenessReport {
 }
 
 type RunRow = (String, Uuid, OffsetDateTime, String);
-type NormalizedRow = (Uuid, String, String, serde_json::Value, Vec<u8>, i64);
+type NormalizedRow = (
+    Uuid,
+    String,
+    String,
+    serde_json::Value,
+    Vec<u8>,
+    i64,
+    String,
+);
 type MediaRow = (Uuid, String, String, Option<Uuid>);
 
 pub(super) async fn reconcile(
@@ -91,7 +100,8 @@ pub(super) async fn reconcile(
     }
     let archive = decode_blob_ref(&encoded_archive)?;
     let records: Vec<NormalizedRow> = sqlx::query_as(
-        "select record_id, provider_id, canonical_url, payload, entry_digest, entry_byte_size
+        "select record_id, provider_id, canonical_url, payload, entry_digest, entry_byte_size,
+                entry_path
          from instagram_archive.export_records
          where run_id = $1 and record_kind = 'normalized'
            and provider_id is not null and canonical_url is not null
@@ -103,7 +113,8 @@ pub(super) async fn reconcile(
     .map_err(PersistenceError::Query)
     .map_err(ReceiptError::from)?;
 
-    for (record_id, provider_id, canonical_url, payload, digest, byte_size) in &records {
+    for (record_id, provider_id, canonical_url, payload, digest, byte_size, entry_path) in &records
+    {
         reconcile_record(
             &mut transaction,
             run_id,
@@ -116,6 +127,7 @@ pub(super) async fn reconcile(
             payload,
             digest,
             *byte_size,
+            entry_path,
         )
         .await?;
     }
@@ -148,6 +160,7 @@ pub(super) async fn reconcile(
     .await
     .map_err(PersistenceError::Query)
     .map_err(ReceiptError::from)?;
+    operations::finish(&mut transaction, run_id).await?;
     transaction
         .commit()
         .await
@@ -173,6 +186,7 @@ async fn reconcile_record(
     payload: &serde_json::Value,
     digest: &[u8],
     byte_size: i64,
+    entry_path: &str,
 ) -> Result<(), ImportError> {
     let matches: Vec<MediaRow> = sqlx::query_as(
         "select media_id, acquisition_method, saved_authority, current_revision_id
@@ -196,16 +210,16 @@ async fn reconcile_record(
             payload,
             digest,
             byte_size,
+            entry_path,
             observed_at,
         )
         .await?;
         return Ok(());
     }
 
-    let media_id = matches.first().map_or_else(
-        || publishing::source_identity(owner, canonical_url),
-        |row| row.0,
-    );
+    let media_id = matches
+        .first()
+        .map_or_else(|| source_identity(owner, canonical_url), |row| row.0);
     if matches.is_empty() {
         sqlx::query(
             "insert into instagram_archive.media
@@ -282,17 +296,6 @@ async fn reconcile_record(
         .map_err(PersistenceError::Query)
         .map_err(ReceiptError::from)?;
     }
-    publishing::append_data_export_fact(
-        transaction,
-        media_id,
-        owner,
-        provider_id,
-        canonical_url,
-        &digest_hex,
-        archive,
-        observed_at,
-    )
-    .await?;
     library::insert_imported(
         transaction,
         owner,
@@ -304,7 +307,19 @@ async fn reconcile_record(
     .await
     .map_err(PersistenceError::Query)
     .map_err(ReceiptError::from)?;
-    Ok(())
+    let post = ObservedPost {
+        owner,
+        media_id,
+        provider_id: provider_id.to_owned(),
+        permalink: canonical_url.to_owned(),
+        text: payload
+            .get("text")
+            .and_then(serde_json::Value::as_str)
+            .map(ToOwned::to_owned),
+        archive,
+        observed_at,
+    };
+    posts::observe(transaction, run_id, post).await
 }
 
 #[expect(
@@ -320,6 +335,7 @@ async fn persist_conflict(
     payload: &serde_json::Value,
     digest: &[u8],
     byte_size: i64,
+    entry_path: &str,
     observed_at: OffsetDateTime,
 ) -> Result<(), ImportError> {
     let conflict_id = Uuid::new_v5(&record_id, b"identity-conflict");
@@ -340,7 +356,7 @@ async fn persist_conflict(
     .bind(conflict_id)
     .bind(run_id)
     .bind(evidence_key)
-    .bind(super::parser::SAVED_POSTS_PATH)
+    .bind(entry_path)
     .bind(digest)
     .bind(byte_size)
     .bind(provider_id)

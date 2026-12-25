@@ -6,7 +6,7 @@ The monolith resolved public embeds and took manual captures without a capabilit
 
 ## The matrix
 
-`ExplicitCapture` and `DataExport` are implemented and report `Supported`. `PublicResolution` and `OwnAccountSync` are `NotSupported`: the service sends no request to Meta and connects no account, and Meta has no API for the own posts of a personal account. Both modes stay only because the contract vocabulary has their methods. Data Export support means authenticated raw-first import of the one admitted synthetic-fixture grammar; it does not claim compatibility with every provider export or native Saved synchronization.
+`ExplicitCapture` and `DataExport` are implemented and report `Supported`. `PublicResolution` and `OwnAccountSync` are `NotSupported`: the service sends no request to Meta and connects no account, and Meta has no API for the own posts of a personal account. Both modes stay only because the contract vocabulary has their methods. Data Export support means raw-first import of the saved posts, in two shapes that only synthetic fixtures prove, with the caption when its label is `Caption`; it does not claim compatibility with every provider export or native Saved synchronization.
 
 | Mode | Status | Wire acquisition methods | Authority ceiling |
 |---|---|---|---|

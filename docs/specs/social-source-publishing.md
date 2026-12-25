@@ -13,6 +13,7 @@ Which source facts the service publishes, what they contain, and how the outbox 
 
 - The fact commits in the transaction that writes the state change. If that transaction rolls back, no fact exists.
 - A capture gets exactly one captured fact, in the transaction that creates it, also when it has no text. A replay and a repeated reconciliation add none.
+- An import publishes nothing itself. The facts of its posts follow in portions, at most 20 an hour for one owner ([data-export-import.md](data-export-import.md)).
 - Another capture of the same post publishes an update when a text of the post is known, also when that text did not change, because the update carries the operation that waits for Knowledge. Without a known text it publishes nothing.
 - An update carries the whole current snapshot. A consumer needs no earlier event.
 - Absence from a Data Export publishes nothing. It removes nothing and changes no upstream availability.
@@ -39,13 +40,14 @@ Which source facts the service publishes, what they contain, and how the outbox 
 - The author and the publication time are never set today. No time is inferred from the capture time.
 - Media bytes are not archived, so the media list is empty. The snapshot is `partial` with a warning that names the gap, `social.source.media_not_archived`, or `social.source.export_observation_partial` for Data Export. A provider URL never becomes a `BlobRef`, and no bytes are embedded.
 - A capture without a text also has the warning `social.source.text_not_captured`.
+- The text of a Data Export fact is the caption that the export holds, or nothing.
 - The upstream availability of a capture is always `available`. It means that the user had the post in front of them or its link in hand at `captured_at`. The service sends no request to Instagram or Meta, so it is not a statement about the post after that time. The contract has no value for "not known".
-- `captured_at` of a capture fact is the newer of the time of the capture and the time of its current text.
+- `captured_at` of a capture fact is the newer of the time of the capture and the time of its current text. In a fact of a Data Export it is the time at which the service received the newest archive that names the post, not the time at which the user saved it on Instagram.
 - The capture note and other private capture data never appear in a payload, a header or a log line.
 
 ## Content digest
 
-The digest of a capture snapshot is the SHA-256 of the canonical JSON of this object:
+The digest of a snapshot, of a capture and of a Data Export, is the SHA-256 of the canonical JSON of this object:
 
 ```text
 {"domain":"instagram.snapshot-content","permalink":<canonical permalink>,
@@ -54,7 +56,7 @@ The digest of a capture snapshot is the SHA-256 of the canonical JSON of this ob
 ```
 
 - One function computes it from the snapshot. The digest depends on the post and the text, not on the time or the operation. A capture without a text has the `caption` `null`. Another text gives another digest, and the same text gives the same one.
-- A Data Export digest covers the normalized record.
+- A new observation with the same content therefore gives the same digest and publishes nothing.
 
 ## Removals
 

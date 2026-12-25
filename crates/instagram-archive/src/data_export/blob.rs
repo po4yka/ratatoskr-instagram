@@ -10,7 +10,7 @@ use tokio::fs::{self, OpenOptions};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use uuid::Uuid;
 
-use super::{ReceiptError, blob_ref};
+use super::{Delivery, ReceiptError, blob_ref};
 
 #[derive(Debug, Clone)]
 pub(super) struct ArchiveStore {
@@ -26,6 +26,16 @@ pub(super) struct StoredArchive {
     pub(super) byte_size: i64,
 }
 
+/// A file in the staging directory. It goes away with this value, also when the client breaks the
+/// connection and the request is dropped in the middle of the body.
+struct Staged(PathBuf);
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 impl ArchiveStore {
     pub(super) fn new(blob_root: PathBuf, staging_root: PathBuf, max_body_bytes: u64) -> Self {
         Self {
@@ -35,48 +45,49 @@ impl ArchiveStore {
         }
     }
 
-    pub(super) async fn store<S, B, E>(&self, chunks: S) -> Result<StoredArchive, ReceiptError>
+    pub(super) const fn max_body_bytes(&self) -> u64 {
+        self.max_body_bytes
+    }
+
+    /// Stores the bytes of `chunks` when they are the ones that `delivery` states.
+    pub(super) async fn store<S, B, E>(
+        &self,
+        delivery: &Delivery,
+        chunks: S,
+    ) -> Result<StoredArchive, ReceiptError>
     where
         S: Stream<Item = Result<B, E>>,
         B: AsRef<[u8]>,
     {
+        if delivery.byte_size > self.max_body_bytes {
+            return Err(ReceiptError::BodyLimit);
+        }
+        let byte_size = i64::try_from(delivery.byte_size).map_err(|_| ReceiptError::BodyLimit)?;
         ensure_private_directory(&self.staging_root).await?;
-        let temporary = self.staging_root.join(Uuid::now_v7().to_string());
+        let staged = Staged(self.staging_root.join(Uuid::now_v7().to_string()));
         let mut options = OpenOptions::new();
         options.create_new(true).write(true);
         #[cfg(unix)]
         options.mode(0o600);
         let mut output = options
-            .open(&temporary)
+            .open(&staged.0)
             .await
             .map_err(|_| ReceiptError::RawStorage)?;
-        let copied = self.copy_and_hash(chunks, &mut output).await;
-        let (digest, byte_size) = match copied {
-            Ok(value) => value,
-            Err(error) => {
-                drop(output);
-                remove_temporary(&temporary).await?;
-                return Err(error);
-            }
-        };
-        if output.sync_all().await.is_err() {
-            drop(output);
-            remove_temporary(&temporary).await?;
-            return Err(ReceiptError::RawStorage);
-        }
+        let digest = copy_and_hash(chunks, delivery.byte_size, &mut output).await?;
+        output
+            .sync_all()
+            .await
+            .map_err(|_| ReceiptError::RawStorage)?;
         drop(output);
 
         let digest_hex = hex(&digest);
-        let destination = self.blob_root.join("sha256").join(&digest_hex);
-        let publication =
-            Box::pin(self.publish_or_verify(&temporary, &destination, &digest, byte_size)).await;
-        if publication.is_err() && fs::try_exists(&temporary).await.unwrap_or(false) {
-            remove_temporary(&temporary).await?;
+        if digest_hex != delivery.archive_sha256.as_str() {
+            return Err(ReceiptError::ClaimMismatch);
         }
-        publication?;
-        let length_bytes = u64::try_from(byte_size).map_err(|_| ReceiptError::BodyLimit)?;
+        let destination = self.blob_root.join("sha256").join(&digest_hex);
+        Box::pin(self.publish_or_verify(&staged.0, &destination, &digest, byte_size)).await?;
         Ok(StoredArchive {
-            blob_ref: blob_ref(&digest_hex, length_bytes)?,
+            blob_ref: blob_ref(&digest_hex, delivery.byte_size)?,
             digest,
             byte_size,
         })
@@ -102,37 +113,6 @@ impl ArchiveStore {
         Ok(path)
     }
 
-    async fn copy_and_hash<S, B, E>(
-        &self,
-        chunks: S,
-        output: &mut tokio::fs::File,
-    ) -> Result<(Vec<u8>, i64), ReceiptError>
-    where
-        S: Stream<Item = Result<B, E>>,
-        B: AsRef<[u8]>,
-    {
-        let mut chunks = Box::pin(chunks);
-        let mut hasher = Sha256::new();
-        let mut byte_size = 0_u64;
-        while let Some(chunk) = chunks.next().await {
-            let chunk = chunk.map_err(|_| ReceiptError::BodyStream)?;
-            let bytes = chunk.as_ref();
-            byte_size = byte_size
-                .checked_add(u64::try_from(bytes.len()).map_err(|_| ReceiptError::BodyLimit)?)
-                .ok_or(ReceiptError::BodyLimit)?;
-            if byte_size > self.max_body_bytes || byte_size > i64::MAX as u64 {
-                return Err(ReceiptError::BodyLimit);
-            }
-            hasher.update(bytes);
-            output
-                .write_all(bytes)
-                .await
-                .map_err(|_| ReceiptError::RawStorage)?;
-        }
-        let byte_size = i64::try_from(byte_size).map_err(|_| ReceiptError::BodyLimit)?;
-        Ok((hasher.finalize().to_vec(), byte_size))
-    }
-
     async fn publish_or_verify(
         &self,
         temporary: &Path,
@@ -144,13 +124,9 @@ impl ArchiveStore {
         ensure_private_directory(&self.blob_root).await?;
         ensure_private_directory(parent).await?;
         match fs::hard_link(temporary, destination).await {
-            Ok(()) => {
-                sync_directory(parent).await?;
-                remove_temporary(temporary).await
-            }
+            Ok(()) => sync_directory(parent).await,
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                Box::pin(verify_existing(destination, digest, byte_size)).await?;
-                remove_temporary(temporary).await
+                Box::pin(verify_existing(destination, digest, byte_size)).await
             }
             Err(_) => Err(ReceiptError::RawStorage),
         }
@@ -211,10 +187,37 @@ async fn ensure_private_directory(path: &Path) -> Result<(), ReceiptError> {
     Ok(())
 }
 
-async fn remove_temporary(path: &Path) -> Result<(), ReceiptError> {
-    fs::remove_file(path)
-        .await
-        .map_err(|_| ReceiptError::RawStorage)
+/// Writes the body and returns its digest. It stops at the first byte above `stated`.
+async fn copy_and_hash<S, B, E>(
+    chunks: S,
+    stated: u64,
+    output: &mut fs::File,
+) -> Result<Vec<u8>, ReceiptError>
+where
+    S: Stream<Item = Result<B, E>>,
+    B: AsRef<[u8]>,
+{
+    let mut chunks = Box::pin(chunks);
+    let mut hasher = Sha256::new();
+    let mut left = stated;
+    while let Some(chunk) = chunks.next().await {
+        let chunk = chunk.map_err(|_| ReceiptError::BodyStream)?;
+        let bytes = chunk.as_ref();
+        left = u64::try_from(bytes.len())
+            .ok()
+            .and_then(|length| left.checked_sub(length))
+            .ok_or(ReceiptError::ClaimMismatch)?;
+        hasher.update(bytes);
+        output
+            .write_all(bytes)
+            .await
+            .map_err(|_| ReceiptError::RawStorage)?;
+    }
+    if left == 0 {
+        Ok(hasher.finalize().to_vec())
+    } else {
+        Err(ReceiptError::ClaimMismatch)
+    }
 }
 
 async fn sync_directory(path: &Path) -> Result<(), ReceiptError> {

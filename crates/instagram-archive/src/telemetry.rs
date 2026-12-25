@@ -198,6 +198,10 @@ pub enum DataExportWarning {
     UnknownSavedSectionField,
     /// An archive entry belongs to an unknown section.
     UnknownArchiveSection,
+    /// A caption stands under a label that the parser does not know.
+    CaptionLabelUnknown,
+    /// The contract refuses the text of a caption.
+    CaptionUnusable,
     /// Referenced media bytes remain only inside the raw archive.
     MediaBytesReferenceOnly,
 }
@@ -205,8 +209,12 @@ pub enum DataExportWarning {
 /// Closed safe failure class label.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DataExportFailure {
-    /// Authentication was refused before reading a body.
+    /// A receipt carried a credential, which the route does not take.
     Authentication,
+    /// The claims of a delivery were invalid, or its bytes did not match them.
+    Claims,
+    /// The lane is disabled.
+    Disabled,
     /// Streamed body exceeded its configured ceiling.
     BodyLimit,
     /// Request body streaming failed.
@@ -225,6 +233,8 @@ pub enum DataExportFailure {
     UnsupportedEntryType,
     /// ZIP structure was malformed.
     MalformedArchive,
+    /// The archive holds no single JSON file of saved posts.
+    NoSavedPosts,
     /// No parser supports the detected layout.
     UnsupportedLayout,
     /// Supported JSON was malformed.
@@ -286,6 +296,8 @@ pub const fn data_export_warning_label(warning: DataExportWarning) -> &'static s
         DataExportWarning::UnknownSavedRecord => "unknown_saved_record",
         DataExportWarning::UnknownSavedSectionField => "unknown_saved_section_field",
         DataExportWarning::UnknownArchiveSection => "unknown_archive_section",
+        DataExportWarning::CaptionLabelUnknown => "caption_label_unknown",
+        DataExportWarning::CaptionUnusable => "caption_unusable",
         DataExportWarning::MediaBytesReferenceOnly => "media_bytes_reference_only",
     }
 }
@@ -295,6 +307,8 @@ pub const fn data_export_warning_label(warning: DataExportWarning) -> &'static s
 pub const fn data_export_failure_label(failure: DataExportFailure) -> &'static str {
     match failure {
         DataExportFailure::Authentication => "authentication",
+        DataExportFailure::Claims => "claims",
+        DataExportFailure::Disabled => "disabled",
         DataExportFailure::BodyLimit => "body_limit",
         DataExportFailure::BodyStream => "body_stream",
         DataExportFailure::RawStorage => "raw_storage",
@@ -304,6 +318,7 @@ pub const fn data_export_failure_label(failure: DataExportFailure) -> &'static s
         DataExportFailure::UnsupportedEncoding => "unsupported_encoding",
         DataExportFailure::UnsupportedEntryType => "unsupported_entry_type",
         DataExportFailure::MalformedArchive => "malformed_archive",
+        DataExportFailure::NoSavedPosts => "no_saved_posts",
         DataExportFailure::UnsupportedLayout => "unsupported_layout",
         DataExportFailure::InvalidJson => "invalid_json",
         DataExportFailure::Publish => "publish",
@@ -360,6 +375,12 @@ pub fn record_data_export_warning(warning: DataExportWarning, count: u64) {
         "warning_kind" => data_export_warning_label(warning),
     )
     .increment(count);
+}
+
+/// Sets how many imported posts wait for a portion.
+pub fn record_data_export_waiting(count: i64) {
+    let value = f64::from(u32::try_from(count).unwrap_or(u32::MAX));
+    gauge!("instagram_data_export_waiting_posts").set(value);
 }
 
 /// Sets the most recently reconciled gap cardinality by closed class.

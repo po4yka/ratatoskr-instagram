@@ -22,10 +22,10 @@ use std::time::Duration;
 
 use secrecy::ExposeSecret as _;
 
-use ratatoskr_instagram_archive::data_export::DataExportWorker;
+use ratatoskr_instagram_archive::data_export::{DataExportStore, DataExportWorker};
 use ratatoskr_instagram_archive::telemetry::SERVICE_NAME;
 use ratatoskr_instagram_archive::{Config, Database};
-use ratatoskr_instagram_archive_service::{DataExportRuntime, RuntimeState, bus, tasks};
+use ratatoskr_instagram_archive_service::{RuntimeState, bus, tasks};
 use ratatoskr_service_runtime::{Component, Supervisor};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -148,10 +148,18 @@ async fn tokio_main() -> Result<(), ExitCode> {
     let prober = spawn_database_prober(database.clone(), Arc::clone(&runtime));
     let stop = CancellationToken::new();
     let mut supervisor = Supervisor::new(runtime.tasks().clone(), stop.clone());
-    let data_export_runtime = config
+    let data_exports = config
         .data_export
         .enabled
-        .then(|| DataExportRuntime::new(config.data_export.clone()));
+        .then(|| DataExportStore::new(&database, &config.data_export))
+        .transpose()
+        .map_err(|error| {
+            tracing::error!(
+                error_class = error.class(),
+                "the Data Export store could not be configured"
+            );
+            ExitCode::from(78)
+        })?;
     spawn_tasks(&mut supervisor, &config, &database)?;
     // Registered before startup completes, so the process is never ready without its bus.
     let connection = config
@@ -173,7 +181,7 @@ async fn tokio_main() -> Result<(), ExitCode> {
         });
     let product = ratatoskr_instagram_archive_service::product::product_router_with_data_exports(
         database.clone(),
-        data_export_runtime,
+        data_exports,
     );
     let (admin_result, api_result, bus_result, stopped_at) = tokio::join!(
         serve_plane("operator", admin_listener, admin, &stop, shutdown_bound),

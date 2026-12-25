@@ -10,13 +10,16 @@ Captures/notes, private/unavailable references, Data Exports, media artifacts, a
 - **Malicious URL/redirect:** strict Instagram URL classification. The service sends no request to Instagram or Meta.
 - **Captured text shown to another user, or logged:** the text belongs to the capture of one owner, a
   redacting type carries it, and no log line, metric or error holds it. A removal erases it.
-- **Archive/zip bomb/path traversal:** authenticate before polling the body; stream/hash under an
+- **Archive/zip bomb/path traversal:** check the claims of Edge before polling the body; stream/hash under an
   exact body cap into private create-new staging; publish a verified no-overwrite BlobRef; preflight
   central/local headers; reject traversal, absolute/backslash/ambiguous/duplicate names, symlinks,
   encryption and unsupported codecs; enforce entry/count/compressed/decompressed/ratio limits and
   actual emitted-byte counters. Parser reads are bounded and never materialize archive paths.
-- **Cross-owner export disclosure:** credentials resolve to one owner, receipt uniqueness is
-  owner/digest scoped, and status/report lookup filters by both run and owner with no-store 404s.
+- **Cross-owner export disclosure:** Edge names the owner, the listener is loopback only, a receipt is
+  unique per owner and digest, an operation belongs to one run, and every read filters by the owner.
+  The caption of an export is stored for its owner, not in the shared media row.
+- **Cost of a large import:** facts go out in portions for each owner, so one archive cannot send
+  thousands of posts to a paid analysis at once.
 - **False completeness/deletion:** reports expose exact overlap/difference sets and a fixed
   disclaimer; absence creates no tombstone, unavailable state, removal fact, or native-Saved claim.
 - **Export media execution/expansion:** the raw ZIP is retained, but referenced media is never

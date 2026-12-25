@@ -18,7 +18,7 @@ use ratatoskr_instagram_archive::data_export::{
     ArchiveFailureClass, ArchiveLimits, DataExportStore, DataExportWorker, ImportError,
     ParsedExport, inspect_archive, read_archive_entry,
 };
-use ratatoskr_instagram_archive::test_support::{TestDatabase, data_export_zip};
+use ratatoskr_instagram_archive::test_support::{TestDatabase, data_export_zip, delivery};
 
 const OWNER: &str = "018f1a2b-3c4d-7e6f-8a9b-0c1d2e3f4a5b";
 
@@ -41,7 +41,7 @@ async fn parse_received(
         .expect("validated store builds");
     let receipt = store
         .receive(
-            Uuid::parse_str(OWNER).expect("owner UUID"),
+            &delivery(Uuid::parse_str(OWNER).expect("owner UUID"), &archive),
             stream::iter([Ok::<Vec<u8>, Infallible>(archive)]),
         )
         .await
@@ -84,7 +84,7 @@ async fn parsed_run(test: &TestDatabase, root: &Path, archive: Vec<u8>) -> (Data
         .expect("validated store builds");
     let receipt = store
         .receive(
-            Uuid::parse_str(OWNER).expect("owner UUID"),
+            &delivery(Uuid::parse_str(OWNER).expect("owner UUID"), &archive),
             stream::iter([Ok::<Vec<u8>, Infallible>(archive)]),
         )
         .await
@@ -139,10 +139,6 @@ fn data_export_config(root: &Path) -> ratatoskr_instagram_archive::DataExportCon
             root.join("staging").display().to_string(),
         ),
         (
-            "RATATOSKR__DATA_EXPORT__BEARER_TOKENS".to_owned(),
-            format!("{OWNER}:synthetic-domain-token-abcdefghijklmnopqrstuvwxyz"),
-        ),
-        (
             "RATATOSKR__DATA_EXPORT__MAX_BODY_BYTES".to_owned(),
             "1048576".to_owned(),
         ),
@@ -170,7 +166,7 @@ async fn assert_archive_refused(archive: Vec<u8>, expected: ArchiveFailureClass)
         .expect("validated store builds");
     let receipt = store
         .receive(
-            Uuid::parse_str(OWNER).expect("owner UUID"),
+            &delivery(Uuid::parse_str(OWNER).expect("owner UUID"), &archive),
             stream::iter([Ok::<Vec<u8>, Infallible>(archive)]),
         )
         .await
@@ -202,7 +198,8 @@ async fn assert_archive_refused(archive: Vec<u8>, expected: ArchiveFailureClass)
     assert_eq!(transitions, ["received", "failed"]);
     let projections: i64 = sqlx::query_scalar(
         "select (select count(*) from instagram_archive.export_records where run_id = $1)
-              + (select count(*) from instagram_archive.outbox where aggregate_id = $1)",
+              + (select count(*) from instagram_archive.outbox
+                 where subject like 'evt.social.source.%')",
     )
     .bind(run_id)
     .fetch_one(test.database.pool())
@@ -718,7 +715,7 @@ async fn unknown_sections_and_records_are_retained_with_warning() {
 }
 
 #[tokio::test]
-async fn unsupported_layout_fails_without_guessed_output() {
+async fn an_archive_without_saved_posts_fails_without_guessed_output() {
     let test = TestDatabase::create().await.expect("fresh database");
     let root = test_root();
     let store = DataExportStore::new(&test.database, &data_export_config(&root))
@@ -730,7 +727,7 @@ async fn unsupported_layout_fails_without_guessed_output() {
     .expect("unsupported synthetic export builds");
     let receipt = store
         .receive(
-            Uuid::parse_str(OWNER).expect("owner UUID"),
+            &delivery(Uuid::parse_str(OWNER).expect("owner UUID"), &archive),
             stream::iter([Ok::<Vec<u8>, Infallible>(archive)]),
         )
         .await
@@ -748,7 +745,7 @@ async fn unsupported_layout_fails_without_guessed_output() {
     assert!(matches!(
         error,
         ImportError::Parser(
-            ratatoskr_instagram_archive::data_export::ParserError::UnsupportedLayout
+            ratatoskr_instagram_archive::data_export::ParserError::SavedPostsMissing
         )
     ));
     let row: (String, Option<String>, i64) = sqlx::query_as(
@@ -764,7 +761,7 @@ async fn unsupported_layout_fails_without_guessed_output() {
         row,
         (
             "failed".to_owned(),
-            Some("parser_unsupported_layout".to_owned()),
+            Some("parser_saved_posts_missing".to_owned()),
             0
         )
     );

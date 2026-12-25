@@ -359,6 +359,24 @@ create table instagram_archive.import_run_transitions (
 comment on table instagram_archive.import_run_transitions is
     'Append-only ordered state transition evidence for a Data Export import run.';
 
+-- The Platform operations that delivered an archive. The same archive can come under several, and
+-- each gets one end of its own.
+create table instagram_archive.export_operations (
+    operation_id uuid        primary key,
+    run_id       uuid        not null,
+    user_ref     uuid        not null,
+    bound_at     timestamptz not null default now(),
+    reported_at  timestamptz,
+    constraint export_operations_run_id_fkey foreign key (run_id)
+        references instagram_archive.import_runs (run_id)
+);
+
+comment on table instagram_archive.export_operations is
+    'One Platform operation per delivery of an archive, written with the receipt.';
+
+create index export_operations_waiting_idx on instagram_archive.export_operations (run_id)
+    where reported_at is null;
+
 -- Staged known and unknown records. The immutable archive BlobRef plus entry identity and digest
 -- is the raw source; payload contains only bounded parsed JSON or normalized metadata.
 create table instagram_archive.export_records (
@@ -457,6 +475,46 @@ create index library_posts_owner_idx
     on instagram_archive.library_posts (user_ref, collected_at desc, source_id desc);
 
 -- ---------------------------------------------------------------------------------------------
+-- export_posts
+-- ---------------------------------------------------------------------------------------------
+--
+-- What the exports of one owner say about a post now, and which of that Knowledge got. A text of an
+-- export belongs to its owner, so it stands here and not on the shared row of `media`.
+
+create table instagram_archive.export_posts (
+    source_id        uuid        primary key,
+    user_ref         uuid        not null,
+    media_id         uuid        not null,
+    provider_id      text        not null,
+    import_run_id    uuid        not null,
+    observed_at      timestamptz not null,
+    body             text,
+    content_digest   text        not null,
+    published_digest text,
+    published_at     timestamptz,
+    constraint export_posts_source_id_fkey foreign key (source_id)
+        references instagram_archive.library_posts (source_id),
+    constraint export_posts_media_id_fkey foreign key (media_id)
+        references instagram_archive.media (media_id),
+    constraint export_posts_import_run_id_fkey foreign key (import_run_id)
+        references instagram_archive.import_runs (run_id),
+    constraint export_posts_body_check check (body <> ''),
+    constraint export_posts_published_is_whole_check
+        check ((published_digest is null) = (published_at is null))
+);
+
+comment on table instagram_archive.export_posts is
+    'The current observation of a post in the exports of one owner. import_run_id and observed_at '
+    'name the export that gave it. A fact is due while published_digest differs from content_digest.';
+
+create index export_posts_due_idx on instagram_archive.export_posts (user_ref)
+    where published_digest is distinct from content_digest;
+
+-- The facts of one owner in the last hour.
+create index export_posts_published_idx
+    on instagram_archive.export_posts (user_ref, published_at);
+
+-- ---------------------------------------------------------------------------------------------
 -- outbox and inbox
 -- ---------------------------------------------------------------------------------------------
 --
@@ -536,13 +594,6 @@ create index outbox_unfinished_idx on instagram_archive.outbox (enqueued_at)
 -- The repeats and the tombstone gauges read only the removals Knowledge has not acknowledged.
 create index outbox_unacknowledged_removal_idx on instagram_archive.outbox (published_at)
     where subject = 'evt.social.source.removed.v1' and acknowledged_at is null;
-
-create unique index outbox_media_content_key
-    on instagram_archive.outbox
-       (aggregate_type, aggregate_id, subject,
-        (payload #>> '{payload,source,content_digest,hex}'))
-    where aggregate_type = 'media'
-      and subject in ('evt.social.source.captured.v1', 'evt.social.source.updated.v1');
 
 create table instagram_archive.inbox (
     consumer    text        not null,

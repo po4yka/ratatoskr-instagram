@@ -1,5 +1,12 @@
 use super::*;
 
+async fn publish_all(store: &DataExportStore) {
+    store
+        .publish_portion(500, time::OffsetDateTime::UNIX_EPOCH)
+        .await
+        .expect("the due facts are queued");
+}
+
 async fn assert_export_fact_identities_use_provider_id(test: &TestDatabase) {
     let fact_identities: Vec<(String, Uuid)> = sqlx::query_as(
         "select payload #>> '{payload,source,external_post_id}', aggregate_id
@@ -51,24 +58,28 @@ async fn reconciliation_replay_is_idempotent_and_export_absence_is_non_destructi
         .reconcile(run_id)
         .await
         .expect("first reconciliation succeeds");
+    publish_all(&store).await;
     let counts_after_first: (i64, i64, i64, i64) = sqlx::query_as(
         "select
             (select count(*) from instagram_archive.export_records where run_id = $1),
             (select count(*) from instagram_archive.media),
             (select count(*) from instagram_archive.raw_records),
-            (select count(*) from instagram_archive.outbox)",
+            (select count(*) from instagram_archive.outbox
+             where subject like 'evt.social.source.%')",
     )
     .bind(run_id)
     .fetch_one(test.database.pool())
     .await
     .expect("projection counts read");
     let second = store.reconcile(run_id).await.expect("replay converges");
+    publish_all(&store).await;
     let counts_after_replay: (i64, i64, i64, i64) = sqlx::query_as(
         "select
             (select count(*) from instagram_archive.export_records where run_id = $1),
             (select count(*) from instagram_archive.media),
             (select count(*) from instagram_archive.raw_records),
-            (select count(*) from instagram_archive.outbox)",
+            (select count(*) from instagram_archive.outbox
+             where subject like 'evt.social.source.%')",
     )
     .bind(run_id)
     .fetch_one(test.database.pool())
@@ -216,10 +227,8 @@ async fn ambiguous_identity_stays_conflicted_and_stronger_provenance_survives() 
         .expect("identity fixture builds");
     let (store, run_id) = parsed_run(&test, &root, archive).await;
 
-    store
-        .reconcile(run_id)
-        .await
-        .expect("identity run reconciles");
+    store.reconcile(run_id).await.expect("the run reconciles");
+    publish_all(&store).await;
     let strong: (String, String, Option<Uuid>) = sqlx::query_as(
         "select acquisition_method, saved_authority, current_revision_id
          from instagram_archive.media where media_id = $1",
@@ -278,7 +287,7 @@ async fn successful_import_records_exact_durable_transition_history() {
         .expect("fixture export builds");
     let receipt = store
         .receive(
-            Uuid::parse_str(OWNER).expect("owner UUID"),
+            &delivery(Uuid::parse_str(OWNER).expect("owner UUID"), &archive),
             stream::iter([Ok::<Vec<u8>, Infallible>(archive)]),
         )
         .await
@@ -323,10 +332,11 @@ async fn stage_failure_is_terminal_and_retains_archive() {
     let root = test_root();
     let config = data_export_config(&root);
     let store = DataExportStore::new(&test.database, &config).expect("store builds");
+    let archive = b"not a zip".to_vec();
     let receipt = store
         .receive(
-            Uuid::parse_str(OWNER).expect("owner UUID"),
-            stream::iter([Ok::<Vec<u8>, Infallible>(b"not a zip".to_vec())]),
+            &delivery(Uuid::parse_str(OWNER).expect("owner UUID"), &archive),
+            stream::iter([Ok::<Vec<u8>, Infallible>(archive)]),
         )
         .await
         .expect("hostile bytes are preserved first");

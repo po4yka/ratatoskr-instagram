@@ -12,7 +12,7 @@ The PostgreSQL schema `instagram_archive`, which only `ratatoskr-instagram` owns
 | Media | `media`, `media_revisions`, `raw_records` |
 | Captures | `captures`, `capture_texts`, `capture_operations`, `capture_analysis_links`, `capture_notes` |
 | Reading | `library_posts` |
-| Data Export | `export_snapshots`, `import_runs`, `import_run_transitions`, `export_records`, `export_completeness_reports`, `export_reprocessing_runs`, `export_reprocessing_items` |
+| Data Export | `export_snapshots`, `import_runs`, `import_run_transitions`, `export_records`, `export_completeness_reports`, `export_posts`, `export_operations`, `export_reprocessing_runs`, `export_reprocessing_items` |
 | Events | `outbox`, `inbox` |
 | Lifecycle | `deletion_operations`, `deletion_effects`, `local_source_removals` |
 

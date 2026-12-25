@@ -11,7 +11,7 @@ use ratatoskr_instagram_archive::Database;
 use ratatoskr_instagram_archive::test_support::{TestDatabase, admin_url};
 
 /// The relations README.md's planned data model declares, no more, no fewer.
-const DECLARED_TABLES: [&str; 21] = [
+const DECLARED_TABLES: [&str; 23] = [
     "media",
     "media_revisions",
     "captures",
@@ -20,6 +20,8 @@ const DECLARED_TABLES: [&str; 21] = [
     "capture_analysis_links",
     "capture_notes",
     "library_posts",
+    "export_posts",
+    "export_operations",
     "export_snapshots",
     "import_runs",
     "import_run_transitions",

@@ -30,9 +30,10 @@ pub mod bus;
 pub mod deletion_acks;
 pub mod product;
 mod read_api;
+mod receipt;
 pub mod tasks;
 
-pub use product::{DataExportRuntime, product_router};
+pub use product::product_router;
 
 /// No database is configured for this process.
 const DATABASE_ABSENT: u8 = 0;

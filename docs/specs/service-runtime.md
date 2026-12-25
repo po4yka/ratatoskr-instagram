@@ -50,7 +50,7 @@ The relay of the outbox, the consumers, the inbox, the supervision and the readi
 | `ratatoskr_instagram_browser_capture` | Consumes the capture commands | The bus answered once |
 | `ratatoskr_instagram_deletion_acks` | Consumes Knowledge's acknowledgements | The bus answered once |
 | `outbox_upkeep` | Queues unacknowledged removals again, sets the outbox gauges, deletes finished rows | A bus is configured |
-| `data_export_worker` | Imports the exports | `RATATOSKR__DATA_EXPORT__ENABLED` |
+| `data_export_worker` | Imports the exports and publishes their posts in portions | `RATATOSKR__DATA_EXPORT__ENABLED` |
 
 - A task that ends, fails or panics is down and starts again after 1 to 30 seconds. The other tasks and both listeners keep running, and the process does not exit.
 - `outbox` is down with `publish_failed` when the oldest unpublished row has failed three times, or has failed and is older than 300 seconds. It is up again after that row is published. An undeliverable row does not make it down.

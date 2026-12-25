@@ -8,6 +8,8 @@ use std::path::Path;
 use serde::Serialize;
 use zip::{CompressionMethod, ZipArchive};
 
+use super::directory;
+
 /// Finite ZIP inspection and decompression limits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ArchiveLimits {
@@ -248,7 +250,16 @@ fn inspect_reader<R: Read + Seek>(
                 rule: "compression_method",
             });
         }
-        if !file.is_file() || special_unix_type(file.unix_mode()) {
+        // A folder of a repacked archive holds nothing. Only its name is checked.
+        if let Some(folder) = file.name_raw().strip_suffix(b"/")
+            && file.size() == 0
+            && (!special_unix_type(file.unix_mode(), 0o040_000)
+                || !special_unix_type(file.unix_mode(), 0o100_000))
+        {
+            validate_path(folder, limits)?;
+            continue;
+        }
+        if !file.is_file() || special_unix_type(file.unix_mode(), 0o100_000) {
             return Err(ArchiveError {
                 class: ArchiveFailureClass::UnsupportedEntryType,
                 rule: "regular_files_only",
@@ -301,13 +312,6 @@ fn inspect_reader<R: Read + Seek>(
     })
 }
 
-#[derive(Debug, Clone, Copy)]
-struct EndOfCentralDirectory {
-    entry_count: usize,
-    directory_offset: u64,
-    directory_size: u64,
-}
-
 #[expect(
     clippy::too_many_lines,
     reason = "central/local header consistency is one ordered security preflight"
@@ -318,13 +322,13 @@ fn preflight_headers<R: Read + Seek>(
 ) -> Result<usize, ArchiveError> {
     const CENTRAL_SIGNATURE: &[u8] = &[0x50, 0x4b, 0x01, 0x02];
     const LOCAL_SIGNATURE: &[u8] = &[0x50, 0x4b, 0x03, 0x04];
-    let directory = end_of_central_directory(reader, limits.max_entries)?;
+    let directory = directory::locate(reader, limits.max_entries)?;
     let directory_end = directory
-        .directory_offset
-        .checked_add(directory.directory_size)
+        .offset
+        .checked_add(directory.size)
         .ok_or_else(|| malformed("central_directory_overflow"))?;
     reader
-        .seek(SeekFrom::Start(directory.directory_offset))
+        .seek(SeekFrom::Start(directory.offset))
         .map_err(|_| malformed("central_directory_seek"))?;
     let mut names = BTreeSet::new();
     for _ in 0..directory.entry_count {
@@ -343,7 +347,6 @@ fn preflight_headers<R: Read + Seek>(
         if name_length == 0 || name_length > limits.max_entry_path_bytes {
             return Err(resource("entry_path_bytes"));
         }
-        let local_offset = u64::from(field_u32(&central, 42, "local_header_offset")?);
         let mut central_name = vec![0_u8; name_length];
         reader
             .read_exact(&mut central_name)
@@ -354,14 +357,19 @@ fn preflight_headers<R: Read + Seek>(
                 rule: "central_directory_duplicate",
             });
         }
-        let skip = i64::try_from(
-            extra_length
-                .checked_add(comment_length)
-                .ok_or_else(|| malformed("central_variable_overflow"))?,
-        )
-        .map_err(|_| malformed("central_variable_overflow"))?;
+        let mut extra = vec![0_u8; extra_length];
         reader
-            .seek(SeekFrom::Current(skip))
+            .read_exact(&mut extra)
+            .map_err(|_| malformed("central_extra_read"))?;
+        let local_offset = match field_u32(&central, 42, "local_header_offset")? {
+            u32::MAX => directory::wide_local_offset(&central, &extra)?,
+            offset => u64::from(offset),
+        };
+        reader
+            .seek(SeekFrom::Current(
+                i64::try_from(comment_length)
+                    .map_err(|_| malformed("central_variable_overflow"))?,
+            ))
             .map_err(|_| malformed("central_variable_seek"))?;
         let next_central = reader
             .stream_position()
@@ -419,7 +427,7 @@ fn preflight_headers<R: Read + Seek>(
                 u64::try_from(local_extra_length).map_err(|_| malformed("local_extra_overflow"))?,
             )
             .ok_or_else(|| malformed("local_extra_overflow"))?;
-        if data_start > directory.directory_offset {
+        if data_start > directory.offset {
             return Err(malformed("local_data_bounds"));
         }
         reader
@@ -435,131 +443,39 @@ fn preflight_headers<R: Read + Seek>(
     Ok(directory.entry_count)
 }
 
-fn end_of_central_directory<R: Read + Seek>(
-    reader: &mut R,
-    maximum: usize,
-) -> Result<EndOfCentralDirectory, ArchiveError> {
-    const EOCD_MINIMUM: u64 = 22;
-    const EOCD_SEARCH: u64 = EOCD_MINIMUM + u16::MAX as u64;
-    const SIGNATURE: &[u8] = &[0x50, 0x4b, 0x05, 0x06];
-    let length = reader
-        .seek(SeekFrom::End(0))
-        .map_err(|_| malformed("archive_length"))?;
-    if length < EOCD_MINIMUM {
-        return Err(malformed("eocd_missing"));
-    }
-    let tail_length = length.min(EOCD_SEARCH);
-    reader
-        .seek(SeekFrom::End(
-            -i64::try_from(tail_length).map_err(|_| malformed("eocd_offset"))?,
-        ))
-        .map_err(|_| malformed("eocd_seek"))?;
-    let mut tail = vec![0_u8; usize::try_from(tail_length).map_err(|_| malformed("eocd_size"))?];
-    reader
-        .read_exact(&mut tail)
-        .map_err(|_| malformed("eocd_read"))?;
-    let position = tail
-        .windows(SIGNATURE.len())
-        .enumerate()
-        .rev()
-        .find_map(|(position, window)| {
-            if window != SIGNATURE {
-                return None;
-            }
-            let comment_length = le_u16(tail.get(position + 20..position + 22)?)?;
-            (position + 22 + usize::from(comment_length) == tail.len()).then_some(position)
-        })
-        .ok_or_else(|| malformed("eocd_missing"))?;
-    let disk = le_u16(
-        tail.get(position + 4..position + 6)
-            .ok_or_else(|| malformed("eocd_disk"))?,
-    )
-    .ok_or_else(|| malformed("eocd_disk"))?;
-    let directory_disk = le_u16(
-        tail.get(position + 6..position + 8)
-            .ok_or_else(|| malformed("eocd_disk"))?,
-    )
-    .ok_or_else(|| malformed("eocd_disk"))?;
-    let disk_entries = le_u16(
-        tail.get(position + 8..position + 10)
-            .ok_or_else(|| malformed("eocd_count"))?,
-    )
-    .ok_or_else(|| malformed("eocd_count"))?;
-    let total_entries = le_u16(
-        tail.get(position + 10..position + 12)
-            .ok_or_else(|| malformed("eocd_count"))?,
-    )
-    .ok_or_else(|| malformed("eocd_count"))?;
-    if disk != 0 || directory_disk != 0 || disk_entries != total_entries {
-        return Err(malformed("multi_disk"));
-    }
-    if total_entries == u16::MAX {
-        return Err(resource("zip64_entry_count"));
-    }
-    let count = usize::from(total_entries);
-    if count > maximum {
-        return Err(resource("entry_count"));
-    }
-    let directory_size = u64::from(
-        le_u32(
-            tail.get(position + 12..position + 16)
-                .ok_or_else(|| malformed("eocd_directory_size"))?,
-        )
-        .ok_or_else(|| malformed("eocd_directory_size"))?,
-    );
-    let directory_offset = u64::from(
-        le_u32(
-            tail.get(position + 16..position + 20)
-                .ok_or_else(|| malformed("eocd_directory_offset"))?,
-        )
-        .ok_or_else(|| malformed("eocd_directory_offset"))?,
-    );
-    if directory_size == u64::from(u32::MAX) || directory_offset == u64::from(u32::MAX) {
-        return Err(resource("zip64_directory"));
-    }
-    let eocd_absolute = length
-        .checked_sub(tail_length)
-        .and_then(|start| start.checked_add(u64::try_from(position).ok()?))
-        .ok_or_else(|| malformed("eocd_position"))?;
-    if directory_offset
-        .checked_add(directory_size)
-        .is_none_or(|end| end != eocd_absolute)
-    {
-        return Err(malformed("central_directory_bounds"));
-    }
-    Ok(EndOfCentralDirectory {
-        entry_count: count,
-        directory_offset,
-        directory_size,
-    })
+pub(super) fn field_u16(
+    bytes: &[u8],
+    offset: usize,
+    rule: &'static str,
+) -> Result<u16, ArchiveError> {
+    field(bytes, offset, rule).map(u16::from_le_bytes)
 }
 
-fn le_u16(bytes: &[u8]) -> Option<u16> {
-    let bytes = <[u8; 2]>::try_from(bytes).ok()?;
-    Some(u16::from_le_bytes(bytes))
+pub(super) fn field_u32(
+    bytes: &[u8],
+    offset: usize,
+    rule: &'static str,
+) -> Result<u32, ArchiveError> {
+    field(bytes, offset, rule).map(u32::from_le_bytes)
 }
 
-fn le_u32(bytes: &[u8]) -> Option<u32> {
-    let bytes = <[u8; 4]>::try_from(bytes).ok()?;
-    Some(u32::from_le_bytes(bytes))
+pub(super) fn field_u64(
+    bytes: &[u8],
+    offset: usize,
+    rule: &'static str,
+) -> Result<u64, ArchiveError> {
+    field(bytes, offset, rule).map(u64::from_le_bytes)
 }
 
-fn field_u16(bytes: &[u8], offset: usize, rule: &'static str) -> Result<u16, ArchiveError> {
-    le_u16(
-        bytes
-            .get(offset..offset + 2)
-            .ok_or_else(|| malformed(rule))?,
-    )
-    .ok_or_else(|| malformed(rule))
-}
-
-fn field_u32(bytes: &[u8], offset: usize, rule: &'static str) -> Result<u32, ArchiveError> {
-    le_u32(
-        bytes
-            .get(offset..offset + 4)
-            .ok_or_else(|| malformed(rule))?,
-    )
-    .ok_or_else(|| malformed(rule))
+fn field<const N: usize>(
+    bytes: &[u8],
+    offset: usize,
+    rule: &'static str,
+) -> Result<[u8; N], ArchiveError> {
+    bytes
+        .get(offset..offset + N)
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or_else(|| malformed(rule))
 }
 
 fn validate_path(raw: &[u8], limits: ArchiveLimits) -> Result<String, ArchiveError> {
@@ -598,10 +514,10 @@ fn windows_drive_prefix(raw: &[u8]) -> bool {
     )
 }
 
-fn special_unix_type(mode: Option<u32>) -> bool {
+fn special_unix_type(mode: Option<u32>, expected: u32) -> bool {
     mode.is_some_and(|mode| {
         let file_type = mode & 0o170_000;
-        file_type != 0 && file_type != 0o100_000
+        file_type != 0 && file_type != expected
     })
 }
 
@@ -613,7 +529,7 @@ fn checked_total(total: u64, value: u64, rule: &'static str) -> Result<u64, Arch
     total.checked_add(value).ok_or_else(|| resource(rule))
 }
 
-fn malformed(rule: &'static str) -> ArchiveError {
+pub(super) fn malformed(rule: &'static str) -> ArchiveError {
     ArchiveError {
         class: ArchiveFailureClass::Malformed,
         rule,
@@ -627,7 +543,7 @@ fn unsafe_path(rule: &'static str) -> ArchiveError {
     }
 }
 
-fn resource(rule: &'static str) -> ArchiveError {
+pub(super) fn resource(rule: &'static str) -> ArchiveError {
     ArchiveError {
         class: ArchiveFailureClass::ResourceLimit,
         rule,

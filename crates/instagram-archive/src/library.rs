@@ -270,7 +270,7 @@ impl FromRow<'_, PgRow> for ExportRow {
     }
 }
 
-// The text and the availability come from the capture of this owner only, never from a media row.
+// The text comes from the capture or from the exports of this owner only, never from a media row.
 macro_rules! post_query {
     ($text:literal, $rest:literal) => {
         concat!(
@@ -286,7 +286,8 @@ macro_rules! post_query {
              left join lateral (
                  select body, captured_at from instagram_archive.capture_texts
                  where capture_id = p.capture_id
-                 order by captured_at desc, received_at desc limit 1) t on true ",
+                 order by captured_at desc, received_at desc limit 1) t on true
+             left join instagram_archive.export_posts e on e.source_id = p.source_id ",
             $rest
         )
     };
@@ -311,7 +312,7 @@ macro_rules! export_query {
 /// One page of posts: owner, instant and identifier of the last key, row limit.
 /// The coalesced bounds keep the row comparison an index condition on the first page too.
 pub const POSTS_PAGE_QUERY: &str = post_query!(
-    "left(t.body, 280)",
+    "left(coalesce(t.body, e.body), 280)",
     "where p.user_ref = $1
        and (p.collected_at, p.source_id)
            < (coalesce($2, 'infinity'::timestamptz),
@@ -368,7 +369,7 @@ impl Database {
         source_id: Uuid,
     ) -> Result<Option<Post>, PersistenceError> {
         let row: Option<PostRow> = sqlx::query_as(post_query!(
-            "t.body",
+            "coalesce(t.body, e.body)",
             "where p.source_id = $1 and p.user_ref = $2"
         ))
         .bind(source_id)
