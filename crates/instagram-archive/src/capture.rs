@@ -295,7 +295,7 @@ pub(crate) async fn submit_capture_in_transaction(
             request.user_ref,
             record.capture_id,
             &permalink.url,
-            record.captured_at,
+            request.issued_at,
         )
         .await
         .map_err(CaptureError::Persistence)?;

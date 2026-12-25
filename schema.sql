@@ -449,7 +449,8 @@ comment on table instagram_archive.export_completeness_reports is
 -- ---------------------------------------------------------------------------------------------
 --
 -- One row for each source that an owner captured or imported, written in the transaction that
--- accepts the capture or reconciles the import. (collected_at, source_id) is the page key of the
+-- accepts the capture or reconciles the import. collected_at of a capture is the
+-- time at which Platform issued its first command. (collected_at, source_id) is the page key of the
 -- read routes and never changes, so a walk meets a row once while an import writes.
 
 create table instagram_archive.library_posts (

@@ -75,7 +75,7 @@ async fn a_removed_post_that_is_captured_again_comes_back() {
         command_at(2, PERMALINK, "2026-08-29T10:00:00Z", "2026-08-29T10:00:01Z"),
     )
     .await;
-    assert_eq!(listed(&test).await, [datetime!(2026-08-29 10:00 UTC)]);
+    assert_eq!(listed(&test).await, [datetime!(2026-08-29 10:00:01 UTC)]);
     assert_eq!(capture_status(&test).await, "preserved");
     let reports = super::reports(&test).await;
     assert_eq!(reports.len(), 2);
@@ -195,8 +195,8 @@ async fn a_slow_clock_of_the_browser_does_not_make_a_new_capture_an_old_one() {
     deliver(&test, again).await;
     assert_eq!(
         listed(&test).await,
-        [datetime!(2026-08-28 11:50 UTC)],
-        "the list shows the time of the capture"
+        [datetime!(2026-08-28 12:00:05 UTC)],
+        "the list shows the time at which Platform accepted it"
     );
     assert_eq!(captured_facts(&test).await, ["2026-08-28T11:50:00Z"]);
     let reports = super::reports(&test).await;
