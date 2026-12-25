@@ -11,22 +11,9 @@ use ratatoskr_instagram_archive::Database;
 use ratatoskr_instagram_archive::test_support::{TestDatabase, admin_url};
 
 /// The relations README.md's planned data model declares, no more, no fewer.
-const DECLARED_TABLES: [&str; 34] = [
-    "accounts",
-    "account_capabilities",
-    "account_credential_audit",
-    "account_permission_observations",
-    "credentials",
-    "oauth_flows",
-    "provider_api_usage",
-    "profiles",
+const DECLARED_TABLES: [&str; 21] = [
     "media",
-    "media_relations",
     "media_revisions",
-    "own_media_sync_state",
-    "own_media_sync_runs",
-    "own_media_sync_items",
-    "own_media_authority",
     "captures",
     "capture_texts",
     "capture_operations",
@@ -100,151 +87,6 @@ async fn fresh_schema_has_owner_scoped_data_export_state_machine() {
         );
     }
 
-    test.cleanup().await.expect("cleanup must drop");
-}
-
-#[tokio::test]
-async fn official_oauth_tables_match_the_current_schema() {
-    let test = TestDatabase::create().await.expect("a fresh test database");
-    let tables = archive_tables(test.database.pool()).await;
-    for required in [
-        "oauth_flows",
-        "account_permission_observations",
-        "account_capabilities",
-        "account_credential_audit",
-        "provider_api_usage",
-    ] {
-        assert!(
-            tables.iter().any(|table| table == required),
-            "official OAuth table {required} must exist"
-        );
-    }
-    test.cleanup().await.expect("cleanup must drop");
-}
-
-#[tokio::test]
-async fn own_media_schema_carries_resumable_runs_watermarks_and_atomic_authority() {
-    let test = TestDatabase::create().await.expect("a fresh test database");
-    let tables = archive_tables(test.database.pool()).await;
-    let missing = [
-        "own_media_sync_state",
-        "own_media_sync_runs",
-        "own_media_sync_items",
-        "own_media_authority",
-    ]
-    .into_iter()
-    .filter(|required| !tables.iter().any(|table| table == required))
-    .collect::<Vec<_>>();
-
-    assert!(
-        missing.is_empty(),
-        "own-media schema objects must exist; missing {missing:?}"
-    );
-
-    let required_columns: i64 = sqlx::query_scalar(
-        "select count(*) from information_schema.columns
-         where table_schema = 'instagram_archive'
-           and (table_name, column_name) in (
-             ('own_media_sync_state', 'watermark_provider_media_id'),
-             ('own_media_sync_state', 'next_due_at'),
-             ('own_media_sync_runs', 'next_cursor'),
-             ('own_media_sync_runs', 'candidate_watermark_provider_media_id'),
-             ('own_media_sync_items', 'raw_record_id'),
-             ('own_media_authority', 'run_id')
-           )",
-    )
-    .fetch_one(test.database.pool())
-    .await
-    .expect("the catalog query answers");
-    assert_eq!(
-        required_columns, 6,
-        "checkpoint, watermark, evidence, and authority columns must all exist"
-    );
-
-    let active_run_index: Option<String> = sqlx::query_scalar(
-        "select coalesce(pg_get_expr(indexprs, indrelid), '') || coalesce(pg_get_expr(indpred, indrelid), '')
-         from pg_index
-         where indrelid = 'instagram_archive.own_media_sync_runs'::regclass
-           and indisunique and indpred is not null",
-    )
-    .fetch_optional(test.database.pool())
-    .await
-    .expect("the index catalog query answers");
-    assert!(
-        active_run_index
-            .as_deref()
-            .is_some_and(|predicate| predicate.contains("retryable")),
-        "one partial unique index must cover running and retryable runs"
-    );
-
-    test.cleanup().await.expect("cleanup must drop");
-}
-
-#[tokio::test]
-async fn credentials_are_unique_per_account() {
-    let test = TestDatabase::create().await.expect("a fresh test database");
-    let pool = test.database.pool();
-    let account_id = Uuid::now_v7();
-    sqlx::query(
-        "insert into instagram_archive.accounts
-         (account_id, user_ref, provider_account_id, username, account_type,
-          connection_status, scopes, connected_at)
-         values ($1, $2, 'provider-account', 'redacted', 'business', 'connected',
-                 array['instagram_business_basic'], now())",
-    )
-    .bind(account_id)
-    .bind(Uuid::now_v7())
-    .execute(pool)
-    .await
-    .expect("account inserts");
-    let insert = "insert into instagram_archive.credentials
-         (credential_id, account_id, access_token_envelope, key_version,
-          granted_permissions, expires_at)
-         values ($1, $2, $3, 1, array['instagram_business_basic'], now())";
-    sqlx::query(insert)
-        .bind(Uuid::now_v7())
-        .bind(account_id)
-        .bind(vec![1_u8; 32])
-        .execute(pool)
-        .await
-        .expect("first credential inserts");
-    let duplicate = sqlx::query(insert)
-        .bind(Uuid::now_v7())
-        .bind(account_id)
-        .bind(vec![2_u8; 32])
-        .execute(pool)
-        .await;
-    assert!(
-        duplicate.is_err(),
-        "a second active credential for one account must be refused"
-    );
-    test.cleanup().await.expect("cleanup must drop");
-}
-
-#[tokio::test]
-async fn usage_rows_carry_no_request_payload_columns() {
-    let test = TestDatabase::create().await.expect("a fresh test database");
-    let forbidden: Vec<String> = sqlx::query_scalar(
-        "select column_name from information_schema.columns
-         where table_schema = 'instagram_archive' and table_name = 'provider_api_usage'
-           and column_name = any(array['url', 'request_url', 'request_body', 'response_body',
-                                       'headers', 'token', 'authorization_code'])",
-    )
-    .fetch_all(test.database.pool())
-    .await
-    .expect("the catalog query answers");
-    assert!(
-        forbidden.is_empty(),
-        "usage ledger leaks request data: {forbidden:?}"
-    );
-    let columns: i64 = sqlx::query_scalar(
-        "select count(*) from information_schema.columns
-         where table_schema = 'instagram_archive' and table_name = 'provider_api_usage'",
-    )
-    .fetch_one(test.database.pool())
-    .await
-    .expect("the catalog query answers");
-    assert!(columns > 0, "provider_api_usage must exist");
     test.cleanup().await.expect("cleanup must drop");
 }
 
@@ -604,25 +446,25 @@ async fn captures_carry_a_nullable_client_idempotency_key() {
 
 #[tokio::test]
 async fn harness_databases_are_isolated_and_cleanup_drops_them() {
-    const INSERT_ACCOUNT: &str = "insert into instagram_archive.accounts \
-         (account_id, user_ref, provider_account_id, username, account_type, \
-          connection_status, scopes, connected_at) \
-         values ($1, $1, $2, 'who', 'business', 'connected', '{}', now())";
-
     let one = TestDatabase::create().await.expect("database one");
     let two = TestDatabase::create().await.expect("database two");
     assert_ne!(one.name(), two.name());
 
     for db in [&one, &two] {
-        sqlx::query(INSERT_ACCOUNT)
+        sqlx::query(INSERT_CAPTURE)
             .bind(Uuid::now_v7())
-            .bind(format!("p-{}", Uuid::now_v7()))
+            .bind(Uuid::now_v7())
+            .bind("https://www.instagram.com/p/example/")
+            .bind("share_extension")
+            .bind("explicit_user_capture")
+            .bind("ios_share_extension")
+            .bind("preserved")
             .execute(db.database.pool())
             .await
             .expect("the marker row inserts");
     }
 
-    let one_rows: i64 = sqlx::query_scalar("select count(*) from instagram_archive.accounts")
+    let one_rows: i64 = sqlx::query_scalar("select count(*) from instagram_archive.captures")
         .fetch_one(one.database.pool())
         .await
         .expect("count in database one");

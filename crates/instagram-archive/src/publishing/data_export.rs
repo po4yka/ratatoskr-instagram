@@ -12,8 +12,8 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use super::{
-    FactKind, PublishError, SOCIAL_PLATFORM, envelope_value_at, instant_from_time,
-    own_media_source_identity, owner_ref, parse_source_id, text_violation, violation,
+    FactKind, PublishError, SOCIAL_PLATFORM, envelope_value_at, export_source_identity,
+    instant_from_time, owner_ref, parse_source_id, text_violation, violation,
 };
 
 /// Appends one owner-scoped observation unless the exact normalized digest
@@ -32,7 +32,7 @@ pub(crate) async fn append_fact(
     archive: BlobRef,
     observed_at: time::OffsetDateTime,
 ) -> Result<bool, PublishError> {
-    let source_id = own_media_source_identity(owner, provider_media_id);
+    let source_id = export_source_identity(owner, provider_media_id);
     let source_uuid = source_id.to_string();
     let prior: Vec<Option<String>> = sqlx::query_scalar(
         "select payload #>> '{payload,source,content_digest,hex}'

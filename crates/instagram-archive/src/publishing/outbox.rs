@@ -1,7 +1,7 @@
 //! The one insert into the outbox that `ratatoskr-service-runtime` relays.
 //!
 //! The crate can queue a message itself, but this service writes two columns of its own in the same
-//! statement: the unique content key of own media covers them, and a second statement would turn its
+//! statement: the unique content key of imported media covers them, and a second statement would turn its
 //! conflict into an error.
 
 use ratatoskr_service_runtime::{Inbox, Outbox, SchemaName};

@@ -17,7 +17,7 @@ What a user can read from the archive: their captured and imported posts, and th
 | `GET /v1/instagram/data-exports` | A list of data exports, newest `received_at` first | [data-exports.json](../examples/read-routes/data-exports.json) |
 | `GET /v1/instagram/data-exports/{data_export_id}` | One data export | [data-export.json](../examples/read-routes/data-export.json) |
 
-- Nothing else answers below the prefix. Another path is `404` and another method on a route is `405`. The commands of the listener (`/v1/data-exports`, `/v1/accounts/instagram/…`) are outside the prefix, so Edge does not reach them through it.
+- Nothing else answers below the prefix. Another path is `404` and another method on a route is `405`. The commands of the listener (`/v1/data-exports`) are outside the prefix, so Edge does not reach them through it.
 - Every answer has `Cache-Control: no-store`.
 - A time is a contract `WireTimestamp`: RFC 3339 in UTC with `Z`.
 - Each example is the answer of the real handler to synthetic rows. A test fails when a file and the handler differ.
@@ -50,7 +50,7 @@ What a user can read from the archive: their captured and imported posts, and th
 - A capture and an export are separate proofs with separate facts. A post that the user captured and also imported is two items with two `source_id` values.
 - An imported post shows only what the export says about it. It has no media and no availability, also when the archive holds them from another source.
 - A post leaves the list when its capture is removed.
-- A conflicting record of an export publishes no fact and is not listed. The media of a connected account is not listed.
+- A conflicting record of an export publishes no fact and is not listed.
 
 ## A data export
 
@@ -77,6 +77,6 @@ Every refusal is a contract error envelope with a fixed sentence.
 | `405` | `instagram.request.method_not_allowed` |
 | `503` | `instagram.archive.unavailable`, retryable |
 
-No answer holds a credential, a local path, a blob reference, a digest, a note, an identifier of Knowledge, or an error text of the provider or the database.
+No answer holds a credential, a local path, a blob reference, a digest, a note, an identifier of Knowledge, or an error text of the database.
 
 Tests: `services/instagram-archive/tests/read_routes.rs`, `crates/instagram-archive/tests/library.rs`. `INSTAGRAM_ARCHIVE_UPDATE_EXAMPLES=1` writes the examples again.

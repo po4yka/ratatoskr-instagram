@@ -111,7 +111,7 @@ fn no_mode_reports_supported_while_its_lane_is_unimplemented() {
             continue; // no request is made; see the dedicated test below.
         }
         if mode == AcquisitionMode::OwnAccountSync {
-            continue; // implemented by plan item 7; see account_capabilities.rs.
+            continue; // no request is made; see the dedicated test below.
         }
         if mode == AcquisitionMode::DataExport {
             continue; // implemented by plan item 8; see capability.rs and data_export.rs.
@@ -163,6 +163,21 @@ fn the_public_resolution_lane_is_not_offered_and_keeps_its_terms() {
         capability.authority_ceiling,
         SavedAuthority::ExplicitUserCapture,
         "the ceiling of the lane stays documented"
+    );
+}
+
+#[test]
+fn the_own_account_lane_is_not_offered_and_keeps_its_terms() {
+    let capability = AcquisitionMode::OwnAccountSync.capability();
+    assert_eq!(
+        capability.status,
+        SupportStatus::NotSupported,
+        "the service connects no Instagram account"
+    );
+    assert_eq!(capability.wire_methods(), &["official_api"]);
+    assert_eq!(
+        capability.authority_ceiling,
+        SavedAuthority::AuthoritativePlatformState
     );
 }
 

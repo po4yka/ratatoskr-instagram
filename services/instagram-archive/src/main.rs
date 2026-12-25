@@ -23,14 +23,9 @@ use std::time::Duration;
 use secrecy::ExposeSecret as _;
 
 use ratatoskr_instagram_archive::data_export::DataExportWorker;
-use ratatoskr_instagram_archive::provider::{
-    REFRESH_SUPPORTED, ReqwestInstagramProvider, ReqwestOAuthCodeRelay,
-};
 use ratatoskr_instagram_archive::telemetry::SERVICE_NAME;
 use ratatoskr_instagram_archive::{Config, Database};
-use ratatoskr_instagram_archive_service::{
-    DataExportRuntime, OfficialAccountRuntime, RuntimeState, bus, tasks,
-};
+use ratatoskr_instagram_archive_service::{DataExportRuntime, RuntimeState, bus, tasks};
 use ratatoskr_service_runtime::{Component, Supervisor};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -125,17 +120,6 @@ async fn tokio_main() -> Result<(), ExitCode> {
         tracing::error!(%error, "the schema could not be applied");
         ExitCode::FAILURE
     })?;
-    database
-        .scrub_stranded_revocations(time::OffsetDateTime::now_utc())
-        .await
-        .map_err(|error| {
-            tracing::error!(%error, "stranded account revocations could not be scrubbed");
-            ExitCode::FAILURE
-        })?;
-    let official_accounts = build_official_runtime(&config).map_err(|error| {
-        tracing::error!(error_class = "official_oauth_runtime", %error, "official OAuth runtime could not be built");
-        ExitCode::from(78)
-    })?;
 
     let runtime = Arc::new(RuntimeState::new());
     let admin_listener = tokio::net::TcpListener::bind(config.admin.listen_address)
@@ -168,12 +152,7 @@ async fn tokio_main() -> Result<(), ExitCode> {
         .data_export
         .enabled
         .then(|| DataExportRuntime::new(config.data_export.clone()));
-    spawn_tasks(
-        &mut supervisor,
-        &config,
-        &database,
-        official_accounts.as_ref(),
-    )?;
+    spawn_tasks(&mut supervisor, &config, &database)?;
     // Registered before startup completes, so the process is never ready without its bus.
     let connection = config
         .bus
@@ -192,9 +171,8 @@ async fn tokio_main() -> Result<(), ExitCode> {
         ratatoskr_instagram_archive_service::admin_router(Arc::clone(&runtime), move || {
             metrics_handle.render()
         });
-    let product = ratatoskr_instagram_archive_service::product::product_router_with_runtimes(
+    let product = ratatoskr_instagram_archive_service::product::product_router_with_data_exports(
         database.clone(),
-        official_accounts,
         data_export_runtime,
     );
     let (admin_result, api_result, bus_result, stopped_at) = tokio::join!(
@@ -240,7 +218,6 @@ fn spawn_tasks(
     supervisor: &mut Supervisor,
     config: &Config,
     database: &Database,
-    official_accounts: Option<&OfficialAccountRuntime>,
 ) -> Result<(), ExitCode> {
     if config.bus.is_some() {
         tasks::keep_outbox(
@@ -263,21 +240,6 @@ fn spawn_tasks(
             ExitCode::from(78)
         })?;
         tasks::import_exports(supervisor, worker);
-    }
-    if config.own_media.enabled {
-        let (keyring, provider) = official_accounts
-            .ok_or_else(|| {
-                tracing::error!("own-media scheduling requires the official account runtime");
-                ExitCode::from(78)
-            })?
-            .own_media_dependencies();
-        tasks::sync_own_media(
-            supervisor,
-            database.clone(),
-            keyring,
-            provider,
-            config.own_media,
-        );
     }
     Ok(())
 }
@@ -348,73 +310,6 @@ async fn serve_plane(
         .await
         .map_err(|_elapsed| format!("the {plane} server did not stop within the shutdown bound"))?
         .map_err(|error| error.to_string())
-}
-
-fn build_official_runtime(config: &Config) -> Result<Option<OfficialAccountRuntime>, String> {
-    if !config.oauth.enabled {
-        return Ok(None);
-    }
-    let keyring = config
-        .oauth
-        .credential_keyring()
-        .map_err(|_| "credential keyring is invalid".to_owned())?
-        .ok_or_else(|| "credential keyring is absent".to_owned())?;
-    let client_id = config
-        .oauth
-        .client_id
-        .clone()
-        .ok_or_else(|| "client id is absent".to_owned())?;
-    let client_secret = config
-        .oauth
-        .client_secret
-        .clone()
-        .ok_or_else(|| "client secret is absent".to_owned())?;
-    let redirect_uri = config
-        .oauth
-        .redirect_uri
-        .clone()
-        .ok_or_else(|| "redirect URI is absent".to_owned())?;
-    let relay_url = config
-        .oauth
-        .platform_relay_url
-        .as_deref()
-        .ok_or_else(|| "relay URL is absent".to_owned())?
-        .parse::<reqwest::Url>()
-        .map_err(|_| "relay URL is invalid".to_owned())?;
-    let relay_token = config
-        .oauth
-        .platform_relay_token
-        .clone()
-        .ok_or_else(|| "relay token is absent".to_owned())?;
-    let request_timeout = Duration::from_millis(config.oauth.request_timeout_ms);
-    let provider = ReqwestInstagramProvider::new(
-        client_id.clone(),
-        client_secret,
-        redirect_uri.clone(),
-        Duration::from_millis(config.oauth.connect_timeout_ms),
-        request_timeout,
-        config.oauth.max_response_bytes,
-    )
-    .map_err(|_| "provider client could not be built".to_owned())?;
-    let relay = ReqwestOAuthCodeRelay::new(
-        relay_url,
-        relay_token,
-        request_timeout,
-        config.oauth.max_response_bytes,
-    )
-    .map_err(|_| "relay client could not be built".to_owned())?;
-    Ok(Some(OfficialAccountRuntime::new(
-        keyring,
-        Arc::new(provider),
-        Arc::new(relay),
-        client_id,
-        redirect_uri,
-        Duration::from_secs(config.oauth.flow_ttl_seconds),
-        config.oauth.call_budget,
-        config.oauth.discovery_retries,
-        false,
-        REFRESH_SUPPORTED,
-    )))
 }
 
 /// Copies the database answer into readiness forever.

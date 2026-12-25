@@ -29,7 +29,7 @@ const OWN_OUTBOX: [&str; 12] = [
 
 /// The other two indexes this service adds.
 const OWN_INDEXES: [&str; 2] = [
-    "INDEX outbox_own_media_content_key ",
+    "INDEX outbox_media_content_key ",
     "INDEX outbox_unfinished_idx ",
 ];
 

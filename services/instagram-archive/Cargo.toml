@@ -25,7 +25,6 @@ ratatoskr-identifiers.workspace = true
 ratatoskr-operation-contracts.workspace = true
 ratatoskr-service-runtime.workspace = true
 ratatoskr-instagram-archive = { workspace = true }
-reqwest.workspace = true
 secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -5,15 +5,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ratatoskr_instagram_archive::Database;
-use ratatoskr_instagram_archive::credentials::crypto::CredentialKeyring;
 use ratatoskr_instagram_archive::data_export::DataExportWorker;
-use ratatoskr_instagram_archive::own_media::{OwnMediaSyncConfig, OwnMediaSyncExecutor};
-use ratatoskr_instagram_archive::provider::InstagramProvider;
 use ratatoskr_instagram_archive::publishing::{
     KEEP_FINISHED, ResendPolicy, delete_finished, queue_due_removals, refresh_gauges,
 };
 use ratatoskr_service_runtime::Supervisor;
-use tokio::time::{Instant, MissedTickBehavior};
+use tokio::time::Instant;
 
 /// The wait between two looks at the outbox. The shortest wait of a removal is 30 seconds.
 pub const OUTBOX_INTERVAL: Duration = Duration::from_secs(5);
@@ -72,52 +69,6 @@ pub fn import_exports(tasks: &mut Supervisor, worker: DataExportWorker) {
         async move {
             attempt.component.ready();
             worker.run(&attempt.shutdown).await;
-            Ok(())
-        }
-    });
-}
-
-/// Runs the disabled-by-default own-media passes of the due accounts. The first pass starts after
-/// one interval, and a shutdown drops the pass in progress.
-pub fn sync_own_media(
-    tasks: &mut Supervisor,
-    database: Database,
-    keyring: CredentialKeyring,
-    provider: Arc<dyn InstagramProvider>,
-    config: OwnMediaSyncConfig,
-) {
-    let keyring = Arc::new(keyring);
-    tasks.spawn("own_media_scheduler", move |attempt| {
-        let database = database.clone();
-        let (keyring, provider) = (Arc::clone(&keyring), Arc::clone(&provider));
-        async move {
-            attempt.component.ready();
-            let executor =
-                OwnMediaSyncExecutor::new(&database, &keyring, provider.as_ref(), config);
-            let interval = Duration::from_secs(config.cadence_seconds);
-            let work = async {
-                let mut ticker = tokio::time::interval_at(Instant::now() + interval, interval);
-                ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
-                loop {
-                    ticker.tick().await;
-                    match executor.run_due_once(time::OffsetDateTime::now_utc()).await {
-                        Ok(summary) => tracing::info!(
-                            attempted = summary.attempted,
-                            completed = summary.completed,
-                            capability_noops = summary.capability_noops,
-                            retryable = summary.retryable,
-                            failed = summary.failed,
-                            "own-media scheduler pass completed"
-                        ),
-                        Err(error) => tracing::error!(
-                            error_class = "own_media_scheduler_database",
-                            %error,
-                            "own-media scheduler pass failed"
-                        ),
-                    }
-                }
-            };
-            attempt.shutdown.run_until_cancelled(work).await;
             Ok(())
         }
     });

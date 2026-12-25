@@ -5,31 +5,6 @@ you change. `AGENTS.md` (Invariants) comes first when the two seem to differ. Th
 `docs/specs/` state the behaviour that exists today; a rule here that no spec or code covers yet
 still binds the change that adds the behaviour.
 
-## Official account and OAuth
-
-The product does not offer this lane. The rules bind the code that exists.
-
-- Implement only what the supported API and the granted scopes allow: professional account identity,
-  the account's own media catalog and metadata, and captions or comments where they are authorized.
-  Publishing and messaging need separate permissions and a reviewed product scope.
-- Request the minimum scopes. Record the granted scopes and the capability state of each account.
-- Do not assume that a personal account has the capabilities of a professional account.
-- Validate the OAuth `state`, the binding of the callback to the user, the redirect URI, and the
-  PKCE or nonce requirements of the flow.
-- Record the provider account ID, the granted scopes, expiry, refresh, revocation and
-  reauthorization.
-- Detect a lost scope or capability, and move the connection to an explicit degraded or
-  reauthorization state.
-- Audit permission changes and provider writes.
-- Match provider objects by stable external ID. Usernames, captions, URLs and display attributes can
-  change.
-- Keep provider SDK and HTTP types inside adapters, and publish normalized social-source events.
-- Do not turn this service into a general Instagram or social automation product.
-
-Current behaviour:
-[`official-account-connection`](specs/official-account-connection.md) and
-[`own-media-sync`](specs/own-media-sync.md).
-
 ## Explicit capture
 
 - Accept a capture only from an authenticated client action. It carries the internal user or device
@@ -38,7 +13,7 @@ Current behaviour:
 - An optional note and local collection references stay Platform or client data.
 - Validate and canonicalize the URL without running page scripts, and keep the original URL.
 - Deduplicate a repeated delivery idempotently.
-- Send no request to the provider for a capture. A link without a text is saved as it is.
+- A link without a text is saved as it is.
 - Accept a text only from the browser extension. Keep it with the capture of its owner, and never put
   it in a log, a metric or an error.
 - Keep the provider's publication time apart from `captured_at`, which is the local capture time.
@@ -51,9 +26,7 @@ Current behaviour: [`capture-intake`](specs/capture-intake.md) and
 
 ## Provider answers and availability
 
-- Only the official account lane asks the provider, and only about the own account.
-- Validate the size, the MIME type, the schema and the URLs of a response, and keep the raw response.
-- Keep provider access tokens out of request logs.
+- The service sends no request to the provider. A change to that needs an ADR.
 - Do not parse undocumented private page data on the server.
 - A user can attach a screenshot or a file. Store it as a user-uploaded artifact with its own
   provenance and access policy, and record the user's consent.
@@ -136,10 +109,9 @@ and `social.source.removed.v1`. Current behaviour:
 
 ## Telemetry
 
-Redact provider errors before a user sees them. Cover the parts of this list that a change touches:
+Cover the parts of this list that a change touches:
 
-- connection, capability and reauthorization state, without secrets;
 - captures accepted, deduplicated and rejected, and their acquisition method;
 - Data Export counts, warnings, unknown sections and completeness;
 - inbox and outbox lag and duplicates;
-- correlation, account, source, capture and import-run IDs in a non-sensitive form.
+- correlation, source, capture and import-run IDs in a non-sensitive form.

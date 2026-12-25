@@ -44,8 +44,6 @@ pub const fn lifecycle_metric_descriptors() -> &'static [LifecycleMetricDescript
 pub enum LifecycleOperation {
     /// Capture-target owner deletion.
     CaptureDeletion,
-    /// Connection-target owner deletion.
-    ConnectionDeletion,
     /// Read-only retained-export reprocessing.
     ExportDryRun,
     /// First mutating retained-export reprocessing pass.
@@ -101,15 +99,10 @@ pub fn record_lifecycle_outcome(
 ) {
     let outcome = outcome.as_str();
     match operation {
-        LifecycleOperation::CaptureDeletion | LifecycleOperation::ConnectionDeletion => {
-            let target = if operation == LifecycleOperation::CaptureDeletion {
-                "capture"
-            } else {
-                "connection"
-            };
+        LifecycleOperation::CaptureDeletion => {
             counter!(
                 "instagram_deletion_operations_total",
-                "target" => target,
+                "target" => "capture",
                 "phase" => "sql_and_outbox",
                 "outcome" => outcome,
             )
@@ -377,70 +370,6 @@ pub fn record_data_export_gap(gap: DataExportGap, count: u64) {
         "gap" => data_export_gap_label(gap),
     )
     .set(value);
-}
-
-/// Closed official-account operation label inventory.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OAuthOperation {
-    /// Begin authorization.
-    Begin,
-    /// Complete a callback relay.
-    Complete,
-    /// Refresh token and provider evidence.
-    Refresh,
-    /// Read current capabilities.
-    Capabilities,
-    /// Revoke and scrub locally.
-    Revoke,
-}
-
-/// Closed official-account outcome label inventory.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OAuthOutcome {
-    /// Operation completed.
-    Succeeded,
-    /// Feature, owner, flow, or account was unavailable.
-    Unavailable,
-    /// Caller input was invalid.
-    Invalid,
-    /// Provider or relay failed.
-    Upstream,
-    /// Internal persistence or configuration failed.
-    Internal,
-}
-
-/// Stable bounded operation label.
-#[must_use]
-pub const fn oauth_operation_label(operation: OAuthOperation) -> &'static str {
-    match operation {
-        OAuthOperation::Begin => "begin",
-        OAuthOperation::Complete => "complete",
-        OAuthOperation::Refresh => "refresh",
-        OAuthOperation::Capabilities => "capabilities",
-        OAuthOperation::Revoke => "revoke",
-    }
-}
-
-/// Stable bounded outcome label.
-#[must_use]
-pub const fn oauth_outcome_label(outcome: OAuthOutcome) -> &'static str {
-    match outcome {
-        OAuthOutcome::Succeeded => "succeeded",
-        OAuthOutcome::Unavailable => "unavailable",
-        OAuthOutcome::Invalid => "invalid",
-        OAuthOutcome::Upstream => "upstream",
-        OAuthOutcome::Internal => "internal",
-    }
-}
-
-/// Records one bounded official-account lifecycle outcome.
-pub fn record_oauth_operation(operation: OAuthOperation, outcome: OAuthOutcome) {
-    counter!(
-        "instagram_oauth_operations_total",
-        "operation" => oauth_operation_label(operation),
-        "outcome" => oauth_outcome_label(outcome),
-    )
-    .increment(1);
 }
 
 /// The one wire identity of this bounded context.

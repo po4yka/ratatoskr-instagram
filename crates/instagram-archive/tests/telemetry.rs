@@ -2,12 +2,11 @@
 
 use ratatoskr_instagram_archive::config::TelemetryConfig;
 use ratatoskr_instagram_archive::init_telemetry;
-use ratatoskr_instagram_archive::provider::{ProviderError, ProviderFailureClass};
 use ratatoskr_instagram_archive::telemetry::{
     DataExportCategory, DataExportFailure, DataExportGap, DataExportOutcome, DataExportStage,
-    DataExportWarning, OAuthOperation, OAuthOutcome, data_export_category_label,
-    data_export_failure_label, data_export_gap_label, data_export_outcome_label,
-    data_export_stage_label, data_export_warning_label, oauth_operation_label, oauth_outcome_label,
+    DataExportWarning, data_export_category_label, data_export_failure_label,
+    data_export_gap_label, data_export_outcome_label, data_export_stage_label,
+    data_export_warning_label,
 };
 
 #[test]
@@ -132,47 +131,6 @@ fn data_export_metrics_use_only_closed_non_sensitive_labels() {
                 "private label fragment: {label}"
             );
         }
-    }
-}
-
-#[test]
-fn oauth_failures_and_usage_metrics_have_bounded_labels() {
-    let operations = [
-        (OAuthOperation::Begin, "begin"),
-        (OAuthOperation::Complete, "complete"),
-        (OAuthOperation::Refresh, "refresh"),
-        (OAuthOperation::Capabilities, "capabilities"),
-        (OAuthOperation::Revoke, "revoke"),
-    ];
-    for (operation, expected) in operations {
-        assert_eq!(oauth_operation_label(operation), expected);
-    }
-    let outcomes = [
-        (OAuthOutcome::Succeeded, "succeeded"),
-        (OAuthOutcome::Unavailable, "unavailable"),
-        (OAuthOutcome::Invalid, "invalid"),
-        (OAuthOutcome::Upstream, "upstream"),
-        (OAuthOutcome::Internal, "internal"),
-    ];
-    for (outcome, expected) in outcomes {
-        assert_eq!(oauth_outcome_label(outcome), expected);
-    }
-}
-
-#[test]
-fn synthetic_secrets_never_appear_in_logs_metrics_audit_usage_or_http_errors() {
-    const SENTINEL: &str = "SYNTHETIC_TELEMETRY_SECRET_SENTINEL";
-    let error = ProviderError {
-        class: ProviderFailureClass::Authentication,
-        http_status: Some(401),
-    };
-    let rendered = format!("{error:?} {error}");
-    assert!(!rendered.contains(SENTINEL));
-    for operation in [OAuthOperation::Begin, OAuthOperation::Complete] {
-        assert!(!oauth_operation_label(operation).contains(SENTINEL));
-    }
-    for outcome in [OAuthOutcome::Upstream, OAuthOutcome::Internal] {
-        assert!(!oauth_outcome_label(outcome).contains(SENTINEL));
     }
 }
 

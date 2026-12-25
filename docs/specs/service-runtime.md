@@ -17,7 +17,7 @@ The relay of the outbox, the consumers, the inbox, the supervision and the readi
 
 - Logs are JSON, with a configurable filter. If the log pipeline cannot start, the process does not start.
 - The first record names the service, its version and its git SHA, and shows the effective configuration without secrets.
-- A bus needs no token of Meta.
+- The service needs no token of Meta.
 - The process serves both listeners as soon as they are bound, also while the bus is down. It tries the bus again until it answers, and only then starts the relay and the consumers.
 
 | Exit code | Meaning |
@@ -51,7 +51,6 @@ The relay of the outbox, the consumers, the inbox, the supervision and the readi
 | `ratatoskr_instagram_deletion_acks` | Consumes Knowledge's acknowledgements | The bus answered once |
 | `outbox_upkeep` | Queues unacknowledged removals again, sets the outbox gauges, deletes finished rows | A bus is configured |
 | `data_export_worker` | Imports the exports | `RATATOSKR__DATA_EXPORT__ENABLED` |
-| `own_media_scheduler` | Syncs the own media | `RATATOSKR__OWN_MEDIA__ENABLED` |
 
 - A task that ends, fails or panics is down and starts again after 1 to 30 seconds. The other tasks and both listeners keep running, and the process does not exit.
 - `outbox` is down with `publish_failed` when the oldest unpublished row has failed three times, or has failed and is older than 300 seconds. It is up again after that row is published. An undeliverable row does not make it down.

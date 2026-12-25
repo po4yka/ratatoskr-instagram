@@ -3,10 +3,14 @@
 //! A text belongs to one capture, so to one owner. It is private content: it never enters a log, a
 //! metric or an error.
 
+use ratatoskr_identifiers::OperationId;
+use ratatoskr_social_contracts::{SourceUnavailability, unavailable_report};
 use sha2::{Digest as _, Sha256};
 use sqlx::PgConnection;
 use time::OffsetDateTime;
 use uuid::Uuid;
+
+use crate::publishing::{PublishError, append_operation_report};
 
 /// A text that a device stated, which holds more than white space. `Debug` does not show it.
 #[derive(Clone, PartialEq, Eq)]
@@ -74,20 +78,38 @@ pub(crate) async fn current(
 }
 
 /// Removes every text of `capture_id`, and the facts that hold one. A removal fact stays.
+///
+/// Knowledge ends the operation of a fact that it receives. A fact that no relay published cannot
+/// hand its operation over any more, so that operation ends here, in the same transaction.
 pub(crate) async fn erase(
     connection: &mut PgConnection,
     capture_id: Uuid,
-) -> Result<(), sqlx::Error> {
-    for statement in [
-        "delete from instagram_archive.capture_texts where capture_id = $1",
-        "delete from instagram_archive.outbox \
-         where aggregate_type = 'capture' and aggregate_id = $1 \
-           and subject in ('evt.social.source.captured.v1', 'evt.social.source.updated.v1')",
-    ] {
-        sqlx::query(statement)
-            .bind(capture_id)
-            .execute(&mut *connection)
-            .await?;
+) -> Result<(), PublishError> {
+    sqlx::query("delete from instagram_archive.capture_texts where capture_id = $1")
+        .bind(capture_id)
+        .execute(&mut *connection)
+        .await?;
+    let waiting: Vec<(Uuid, Uuid, Uuid)> = sqlx::query_as(
+        "with gone as ( \
+             delete from instagram_archive.outbox \
+             where aggregate_type = 'capture' and aggregate_id = $1 \
+               and subject in ('evt.social.source.captured.v1', 'evt.social.source.updated.v1') \
+             returning published_at, payload #>> '{payload,operation_id}' as operation_id) \
+         select operation.operation_id, operation.command_id, operation.user_ref \
+         from gone join instagram_archive.capture_operations operation \
+           on operation.operation_id::text = gone.operation_id \
+         where gone.published_at is null order by operation.operation_id",
+    )
+    .bind(capture_id)
+    .fetch_all(&mut *connection)
+    .await?;
+    for (operation_id, command_id, owner) in waiting {
+        let report = unavailable_report(
+            OperationId(operation_id),
+            SourceUnavailability::Inaccessible,
+        )
+        .map_err(|error| PublishError::ContractViolation(operation_id, error.to_string()))?;
+        append_operation_report(connection, Some(capture_id), owner, command_id, &report).await?;
     }
     Ok(())
 }

@@ -298,3 +298,53 @@ async fn a_removal_forgets_the_text() {
         cleanup(test).await;
     }
 }
+
+/// Marks the facts of the capture as published, as the relay does. The reports still wait.
+async fn publish_facts(test: &TestDatabase) {
+    sqlx::query(
+        "update instagram_archive.outbox set published_at = now(), stream_sequence = 1 \
+         where subject = 'evt.social.source.captured.v1'",
+    )
+    .execute(test.database.pool())
+    .await
+    .expect("the fact is marked");
+}
+
+#[tokio::test]
+async fn a_removal_ends_the_operation_whose_fact_never_left() {
+    for erased in [false, true] {
+        for published in [false, true] {
+            let test = TestDatabase::create().await.expect("a disposable database");
+            deliver(&test, with_text(1, "A text", "2026-08-27T11:59:00Z")).await;
+            if published {
+                publish_facts(&test).await;
+            }
+            if erased {
+                erase(&test).await;
+            } else {
+                remove(&test, REMOVED_AT).await;
+            }
+            // Knowledge ends the operation of a fact that it receives.
+            let expected: &[&str] = if published {
+                &["running"]
+            } else {
+                &["running", "failed"]
+            };
+            assert_eq!(
+                ends(&test, 1).await,
+                expected,
+                "erased: {erased}, published: {published}"
+            );
+            cleanup(test).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_erasure_keeps_the_end_that_no_relay_published_yet() {
+    let test = TestDatabase::create().await.expect("a disposable database");
+    ingest(&test, 1).await;
+    erase(&test).await;
+    assert_eq!(ends(&test, 1).await, ["succeeded"]);
+    cleanup(test).await;
+}

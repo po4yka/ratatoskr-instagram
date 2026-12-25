@@ -2,7 +2,7 @@
 
 How the service accepts an explicit capture of one Instagram permalink, with or without the text of the post: as a command from the broker, which is the one way in. Platform and the clients behind it see the operation reports.
 
-A capture sends no request to Instagram or Meta. The service knows of a captured post only its link and the text that the browser extension sent.
+The service sends no request to Instagram or Meta. The service knows of a captured post only its link and the text that the browser extension sent.
 
 ## Canonical permalink
 

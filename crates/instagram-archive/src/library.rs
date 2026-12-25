@@ -12,7 +12,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::database::{Database, PersistenceError};
-use crate::publishing::{instant_from_time, own_media_source_identity, source_identity};
+use crate::publishing::{export_source_identity, instant_from_time, source_identity};
 
 /// The page key of a row: its instant, then its identifier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -190,7 +190,7 @@ pub(crate) async fn insert_imported(
                  to_timestamp(($5 ->> 'observed_at_unix')::bigint))
          on conflict (source_id) do nothing",
     )
-    .bind(own_media_source_identity(owner, provider_id))
+    .bind(export_source_identity(owner, provider_id))
     .bind(owner)
     .bind(import_run_id)
     .bind(canonical_url)
