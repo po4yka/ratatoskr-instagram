@@ -9,9 +9,7 @@ The PostgreSQL schema `instagram_archive`, which only `ratatoskr-instagram` owns
 
 | Group | Tables |
 |---|---|
-| Accounts | `accounts`, `credentials`, `oauth_flows`, `account_permission_observations`, `account_capabilities`, `account_credential_audit`, `provider_api_usage` |
-| Media | `profiles`, `media`, `media_relations`, `media_revisions`, `raw_records` |
-| Own media | `own_media_sync_runs`, `own_media_sync_state`, `own_media_sync_items`, `own_media_authority` |
+| Media | `media`, `media_revisions`, `raw_records` |
 | Captures | `captures`, `capture_texts`, `capture_operations`, `capture_analysis_links`, `capture_notes` |
 | Reading | `library_posts` |
 | Data Export | `export_snapshots`, `import_runs`, `import_run_transitions`, `export_records`, `export_completeness_reports`, `export_reprocessing_runs`, `export_reprocessing_items` |
@@ -40,7 +38,7 @@ The PostgreSQL schema `instagram_archive`, which only `ratatoskr-instagram` owns
 
 `outbox` and `inbox` are the tables that `ratatoskr-service-runtime` defines, column for column. The service adds to `outbox`:
 
-- `aggregate_type` (`capture`, `media`, `account`, `import` or `operation`) and `aggregate_id`, which name the local record that a row is about;
+- `aggregate_type` (`capture`, `media`, `import` or `operation`) and `aggregate_id`, which name the local record that a row is about;
 - the closed list of the four subjects that this service publishes;
 - the acknowledgement columns below. Only rows with the subject `evt.social.source.removed.v1` can use them, and a named constraint refuses them on any other row.
 

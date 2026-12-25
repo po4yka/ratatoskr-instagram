@@ -16,10 +16,7 @@ async fn assert_export_fact_identities_use_provider_id(test: &TestDatabase) {
         .map(|provider_id| {
             (
                 provider_id.to_owned(),
-                ratatoskr_instagram_archive::publishing::own_media_source_identity(
-                    owner,
-                    provider_id,
-                ),
+                ratatoskr_instagram_archive::publishing::export_source_identity(owner, provider_id),
             )
         })
         .collect::<Vec<_>>();

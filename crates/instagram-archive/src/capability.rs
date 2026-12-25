@@ -39,9 +39,9 @@ impl AcquisitionMode {
     /// The capability matrix answer for this mode: the mode's support status
     /// and its authority ceiling. A lane reports `Planned` until the plan item
     /// implementing it flips its status with a reviewed test change;
-    /// `ExplicitCapture`, `OwnAccountSync` and `DataExport` are supported by
-    /// their implemented ingestion lanes. The service asks Meta nothing about a
-    /// capture, so `PublicResolution` is not supported.
+    /// `ExplicitCapture` and `DataExport` are supported by their implemented
+    /// ingestion lanes. The service sends no request to Meta and connects no
+    /// account, so `PublicResolution` and `OwnAccountSync` are not supported.
     #[must_use]
     pub fn capability(self) -> ModeCapability {
         let authority_ceiling = match self {
@@ -51,10 +51,8 @@ impl AcquisitionMode {
             Self::LegacyImport => SavedAuthority::LegacyObservation,
         };
         let status = match self {
-            Self::ExplicitCapture | Self::OwnAccountSync | Self::DataExport => {
-                SupportStatus::Supported
-            }
-            Self::PublicResolution => SupportStatus::NotSupported,
+            Self::ExplicitCapture | Self::DataExport => SupportStatus::Supported,
+            Self::PublicResolution | Self::OwnAccountSync => SupportStatus::NotSupported,
             Self::LegacyImport => SupportStatus::Planned,
         };
         ModeCapability {

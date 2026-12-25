@@ -8,8 +8,6 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-aes-gcm.workspace = true
-base64.workspace = true
 futures-util.workspace = true
 metrics.workspace = true
 metrics-exporter-prometheus.workspace = true
@@ -19,9 +17,6 @@ ratatoskr-identifiers.workspace = true
 ratatoskr-operation-contracts.workspace = true
 ratatoskr-service-runtime.workspace = true
 ratatoskr-social-contracts.workspace = true
-rand.workspace = true
-reqwest.workspace = true
-rustls.workspace = true
 secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -34,7 +29,6 @@ tokio-util.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
-webpki-roots.workspace = true
 zip.workspace = true
 
 [features]

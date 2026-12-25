@@ -1,6 +1,6 @@
 # Ratatoskr Instagram Architecture
 
-> Status: target architecture. Much of it is implemented; `README.md` (Project status) says what runs today. Sections 3, 4, 14 and 19 give target crate, table, message and metric names. The names that exist are the members in `Cargo.toml`, the tables in `schema.sql`, and the messages and metrics in `README.md`. Provider capabilities are treated as versioned runtime facts and must be verified against the official API during implementation.
+> Status: target architecture. Much of it is implemented; `README.md` (Project status) says what runs today. Sections 3, 4, 13 and 17 give target crate, table, message and metric names. The names that exist are the members in `Cargo.toml`, the tables in `schema.sql`, and the messages and metrics in `README.md`.
 
 ## 1. Purpose
 
@@ -8,10 +8,10 @@
 
 The service has two distinct lanes:
 
-1. **Official account lane** — user-authorized access to capabilities available to the connected account type. The product does not offer it: the code exists and is disabled by default.
-2. **Explicit capture lane** — user-initiated saves from mobile Share Extensions, browser extension, a link sent through Platform, or imports.
+1. **Explicit capture lane** — user-initiated saves from mobile Share Extensions, browser extension, or a link sent through Platform.
+2. **Data Export lane** — safe, versioned imports of official user Data Export archives.
 
-The service also supports safe, versioned imports of official user Data Export archives.
+It connects no Instagram account and sends no request to Instagram or Meta. A user saves an own post like any other, with the browser extension.
 
 It does not claim that a Ratatoskr capture is a mirror of Instagram's native Saved list. It does not store user passwords, browser cookies, or use hidden website APIs or stealth browser automation.
 
@@ -25,7 +25,6 @@ flowchart LR
     Platform[ratatoskr-platform]
     Bus[(NATS JetStream)]
     Instagram[ratatoskr-instagram]
-    API[Official Instagram API]
     DB[(instagram_archive schema)]
     Blob[(BlobStore)]
     Knowledge[ratatoskr-knowledge]
@@ -35,14 +34,13 @@ flowchart LR
     Telegram --> Platform
     Platform --> Bus
     Bus --> Instagram
-    Instagram --> API
     Instagram --> DB
     Instagram --> Blob
     Instagram --> Bus
     Bus --> Knowledge
 ```
 
-Platform authenticates Ratatoskr users and accepts capture commands. Instagram owns the captured links and texts, account connection, import parsing, and provider provenance.
+Platform authenticates Ratatoskr users and accepts capture commands. Instagram owns the captured links and texts, import parsing, and provider provenance.
 
 ## 3. Repository structure
 
@@ -50,12 +48,9 @@ Platform authenticates Ratatoskr users and accepts capture commands. Instagram o
 ratatoskr-instagram/
 ├── crates/
 │   ├── instagram-domain/
-│   ├── accounts/
-│   ├── oauth/
 │   ├── captures/
 │   ├── media/
 │   ├── data-export/
-│   ├── provider-client/
 │   ├── persistence/
 │   ├── eventing/
 │   ├── telemetry/
@@ -70,17 +65,14 @@ ratatoskr-instagram/
 └── docs/
 ```
 
-Official account access, captures, and Data Export parsing are separate adapters because their permissions, data shapes, and authority differ.
+Captures and Data Export parsing are separate adapters because their data shapes and authority differ.
 
 ## 4. Bounded context and data ownership
 
 Recommended schema:
 
 ```text
-instagram_archive.accounts
-instagram_archive.credentials
-instagram_archive.account_capabilities
-instagram_archive.media_objects
+instagram_archive.media
 instagram_archive.media_revisions
 instagram_archive.captures
 instagram_archive.capture_texts
@@ -116,7 +108,7 @@ saved_authority:
   LegacyObservation
 ```
 
-`AuthoritativePlatformState` covers only the connected account's own media. It is not used for native Instagram Saved membership unless an official supported API explicitly provides that state in the future.
+No lane produces `OfficialApi` or `AuthoritativePlatformState`. The contract vocabulary has them.
 
 ### 5.1. Capture evidence
 
@@ -133,81 +125,9 @@ It does not prove:
 - that the user owns or is authorized to redistribute the media;
 - that a later missing item was intentionally deleted by the author.
 
-## 6. Official account lane
+## 6. Explicit capture lane
 
-The product does not offer this lane. Capture by link and Data Export import are what it offers. This section describes the code, which is disabled by default.
-
-### 6.1. Capability-driven connection
-
-The service records capabilities actually granted to the connected account and application configuration.
-
-Possible capability families:
-
-```text
-account identity
-own media listing
-own media metadata
-comments or interactions
-publishing
-insights
-messaging
-```
-
-No downstream component assumes a capability exists merely because an account is connected.
-
-### 6.2. OAuth architecture
-
-Platform may expose the public callback, but Instagram owns:
-
-- authorization intent;
-- state/nonce and user binding;
-- provider code exchange;
-- token encryption and refresh;
-- granted-scope and capability records;
-- revocation and reauthorization state.
-
-```mermaid
-sequenceDiagram
-    participant C as Client
-    participant P as Platform
-    participant I as Instagram service
-    participant API as Provider authorization
-
-    C->>P: Connect Instagram
-    P->>I: Create connection intent
-    I-->>P: Authorization URL and intent ID
-    P-->>C: Redirect
-    C->>API: Authorize requested capabilities
-    API->>P: Callback
-    P->>I: Relay code and one-time intent
-    I->>I: Validate state and account binding
-    I->>API: Exchange code
-    I->>I: Encrypt token and persist capabilities
-    I-->>P: Connection result
-```
-
-### 6.3. Account observations
-
-Account and own-media synchronization uses provider timestamps and stable external IDs when available. Partial scans do not prove deletion. Missing objects transition only under a documented authoritative full-listing or explicit provider deletion signal.
-
-### 6.4. Own-media synchronization
-
-The local scheduler is disabled by default and selects a finite number of due accounts per delayed
-tick. It evaluates the current total `own_media_read` generation before opening credentials. Each
-accepted page stores raw content-addressed JSON, staged metadata, and the opaque continuation in one
-transaction. Retryable runs resume the single active generation.
-
-The durable watermark is the newest stable provider media ID from the last completed traversal, not
-a provider cursor. Incremental completion must reach that prior ID; initial completion must reach
-the collection end. A final transaction revalidates owner, account identity, connection, and
-capability generation, applies normalized revisions and SocialSource outbox facts, swaps the account
-authority pointer, and advances the watermark. Until then observers see only the previous complete
-generation. Prefix absence proves no deletion. Stories, foreign owners, and media-byte downloads are
-outside this lane.
-
-## 7. Explicit capture lane
-
-### 7.1. Capture command
+### 6.1. Capture command
 
 A normalized command includes:
 
@@ -226,7 +146,7 @@ optional user-supplied attachment references
 
 The service validates that the URL belongs to supported Instagram URL families.
 
-### 7.2. Capture flow
+### 6.2. Capture flow
 
 ```mermaid
 flowchart TD
@@ -244,24 +164,23 @@ flowchart TD
 
 No step asks the provider. Platform operation events communicate progress.
 
-### 7.3. Canonical URL handling
+### 6.3. Canonical URL handling
 
 The normalized URL is the identity of a capture. The service never fetches it.
 
-## 8. The text of a post
+## 7. The text of a post
 
 The browser extension reads the text from the page when the user clicks, and sends it with the
 capture. It is evidence of that owner. A link without a text is saved as it is, and its text can come
 later. The service is not a scraper and has no oEmbed client: Meta allows the answer of oEmbed only for
 showing the post.
 
-## 9. Private and unavailable content
+## 8. Private and unavailable content
 
 State examples:
 
 ```text
 available_public
-available_authorized_account
 private
 login_required
 removed
@@ -278,9 +197,9 @@ Rules:
 - do not expose cached private content to users who lack ownership;
 - treat access loss separately from deletion;
 - user-supplied screenshots/files are separate artifacts with `UserProvided` provenance;
-- nobody revalidates a captured post with the provider.
+- nobody revalidates a post with the provider.
 
-## 10. Media architecture
+## 9. Media architecture
 
 Provider metadata and media bytes have separate policies.
 
@@ -310,9 +229,9 @@ The service stores no media bytes today.
 
 Remote URLs are observations and may expire. They are never treated as durable backups.
 
-## 11. Data Export architecture
+## 10. Data Export architecture
 
-### 11.1. Raw-first import
+### 10.1. Raw-first import
 
 Official user exports are stored immutably before parsing.
 
@@ -330,7 +249,7 @@ receive archive
 -> publish import events
 ```
 
-### 11.2. Safe archive handling
+### 10.2. Safe archive handling
 
 - reject path traversal and absolute paths;
 - cap file count and decompressed size;
@@ -340,7 +259,7 @@ receive archive
 - preserve unknown files and JSON sections as raw evidence;
 - derive storage keys from hashes, not archive paths.
 
-### 11.3. Versioned parsers
+### 10.3. Versioned parsers
 
 Parsers are selected by detected export structure and version. Unknown record variants are retained and reported; they are not silently ignored.
 
@@ -348,7 +267,7 @@ The first registry entry is `instagram-saved-posts-json-v1` and recognizes exact
 `your_instagram_activity/saved/saved_posts.json`. Changing that grammar adds another parser id; it
 does not reinterpret an existing run. Current compatibility evidence is synthetic/redacted only.
 
-### 11.4. Completeness
+### 10.4. Completeness
 
 An import report distinguishes:
 
@@ -371,7 +290,7 @@ export identities to owner captures as `matched`, `export_only`, `capture_only`,
 `non_comparable`; counts are the exact list cardinalities. No gap mutates a capture, tombstone, or
 availability.
 
-## 12. Normalized social source
+## 11. Normalized social source
 
 The service publishes a shared `SocialSource` with Instagram-specific provenance.
 
@@ -394,7 +313,7 @@ upstream_status
 
 Local collections are referenced by Platform-owned commands/projections and are not represented as native Instagram collections.
 
-## 13. Duplicate and revision semantics
+## 12. Duplicate and revision semantics
 
 Potential duplicate keys:
 
@@ -407,22 +326,18 @@ Two captures by the same user may share one provider object but retain separate 
 
 Changed captions or metadata create provider observations/revisions rather than destructive overwrite.
 
-## 14. Commands and events
+## 13. Commands and events
 
-### 14.1. Commands consumed
+### 13.1. Commands consumed
 
 ```text
-instagram.account.connect_requested.v1
-instagram.account.sync_requested.v1
 instagram.capture.requested.v1
 instagram.data_export.import_requested.v1
 ```
 
-### 14.2. Events emitted
+### 13.2. Events emitted
 
 ```text
-instagram.account.connected.v1
-instagram.account.reauth_required.v1
 instagram.media.observed.v1
 instagram.data_export.ingested.v1
 instagram.data_export.partial.v1
@@ -432,9 +347,9 @@ social.source.removed.v1
 knowledge.analysis.completed.v1
 ```
 
-Events contain references and bounded metadata, not tokens or large media payloads.
+Events contain references and bounded metadata, not large media payloads.
 
-## 15. Persistence and transactions
+## 14. Persistence and transactions
 
 Transactions group:
 
@@ -444,25 +359,15 @@ Transactions group:
 - current projections;
 - outbox insertion.
 
-Provider calls and BlobStore uploads occur outside database transactions. Durable intermediate states make retries safe.
+BlobStore uploads occur outside database transactions. Durable intermediate states make retries safe.
 
 Inbox deduplication handles at-least-once command delivery.
 
-## 16. Failure model
+## 15. Failure model
 
 ### Transient
 
-- provider API timeout;
-- rate limiting;
-- token refresh issue;
 - BlobStore, database, or event-bus outage.
-
-### Action-required
-
-- token revoked or capability removed;
-- account type unsupported for requested operation;
-- content private/login-required;
-- user needs to reauthorize.
 
 ### Permanent for a specific capture
 
@@ -472,37 +377,24 @@ Inbox deduplication handles at-least-once command delivery.
 
 A saved link without a text is a valid archived outcome, not a failure.
 
-## 17. Security boundaries
+## 16. Security boundaries
 
 - No server-side provider password, cookie, session, or hidden API storage.
 - No stealth browser automation or anti-bot bypass.
-- Tokens are encrypted and scoped to the Instagram service.
-- OAuth state and callback binding are one-time and expiry-checked.
+- No provider credential exists in the service.
 - Capture URLs and archives are hostile input.
 - Private content is never exposed across users.
 - Active HTML is not rendered during archive import.
 - Media MIME, size, and hash are verified.
-- Events/logs exclude tokens, private captions/media, raw exports, and signed URLs.
-- Source content cannot authorize provider writes.
+- Events/logs exclude private captions/media, raw exports, and signed URLs.
 - User-provided artifacts are labelled separately from provider-derived content.
 
-## 18. Rate limits and capability change
-
-The service tracks endpoint-specific limits, reset windows, provider response IDs, and capability versions.
-
-Background account sync yields to explicit captures and user-triggered operations. A provider capability disappearing transitions affected features to unsupported/reauth-required without corrupting existing archives.
-
-Capability assumptions are not hard-coded into shared contracts; they are represented as account/service capabilities.
-
-## 19. Observability
+## 17. Observability
 
 Required telemetry:
 
 ```text
-instagram_api_requests_total
 instagram_capture_requests_total
-instagram_account_sync_duration_seconds
-instagram_reauth_required_total
 instagram_data_export_stage_total
 instagram_data_export_stage_duration_seconds
 instagram_data_export_failure_total
@@ -514,7 +406,7 @@ queue_lag_seconds
 
 Metrics avoid raw URLs, handles, captions, or media identifiers as unbounded labels.
 
-## 20. Testing architecture
+## 18. Testing architecture
 
 ### Unit
 
@@ -522,14 +414,11 @@ Metrics avoid raw URLs, handles, captions, or media identifiers as unbounded lab
 - provenance and authority classification;
 - capture idempotency;
 - provider record deduplication/revision;
-- account capability decisions;
 - captured text revisions;
 - Data Export schema detection.
 
 ### Integration
 
-- OAuth intent and encrypted credential lifecycle;
-- fake provider API;
 - SQL schema initialization and transactions;
 - BlobStore raw exports/media;
 - outbox/inbox replay;
@@ -541,8 +430,7 @@ Metrics avoid raw URLs, handles, captions, or media identifiers as unbounded lab
 - archive path traversal and bombs;
 - oversized media;
 - HTML/script payloads;
-- provider responses with unknown variants;
-- private-content access changes.
+- export records with unknown variants.
 
 ### Planned workspace end-to-end
 
@@ -550,16 +438,14 @@ Metrics avoid raw URLs, handles, captions, or media identifiers as unbounded lab
 - capture with a text and SocialSource analysis;
 - saved link without a text displayed truthfully;
 - Data Export import and completeness report;
-- search in Knowledge without exposing provider credentials.
+- search in Knowledge.
 
-## 21. Deployment architecture
+## 19. Deployment architecture
 
 Runtime roles may include:
 
 ```text
-OAuth/internal command handlers
 explicit capture consumer
-account sync scheduler (not offered, disabled by default)
 Data Export import worker
 ```
 
@@ -569,18 +455,16 @@ Dependencies:
 
 - PostgreSQL `instagram_archive` role;
 - NATS JetStream;
-- secret encryption backend;
-- official provider API access;
 - BlobStore.
 
 No browser profile, Chromium dependency, Git CLI, or direct Knowledge database access is required.
 
-## 22. Lifecycle policy and parser reprocessing
+## 20. Lifecycle policy and parser reprocessing
 
-Capture and account-connection deletion use a closed inventory of every owned relation and protected
+The deletion of a capture uses a closed inventory of every owned relation and protected
 blob class. Target ownership, deterministic planning, erasure, content-free audit/effects, local
 removal guards, and canonical downstream deletion requests share one transaction.
-Explicit captures and Data Export holdings survive connection deletion. Downstream Knowledge
+Data Export holdings survive it. Downstream Knowledge
 consumption is asynchronous and is never inferred from local commit: a removal fact is published
 again, unchanged, until Knowledge's `knowledge.deletion.acknowledged.v1` sets `acknowledged_at` on its
 outbox row, and no deletion path removes an unacknowledged removal (XR-021 CONTRACTS.md R5-11).
@@ -593,14 +477,14 @@ migration. Development still uses one in-place `schema.sql` and disposable datab
 Legacy monolith import remains outside this repository item and belongs to fleet cutover. No legacy
 reader, database scanner, compatibility path, or import command is added here.
 
-## 23. Architectural invariants
+## 21. Architectural invariants
 
-1. Official account access and explicit capture are separate lanes.
+1. Explicit capture and Data Export import are separate lanes.
 2. A Ratatoskr capture is not authoritative native Saved state.
 3. Acquisition method and saved authority are mandatory.
-4. Provider credentials remain inside this service.
+4. The service holds no provider credential.
 5. No password, cookie, hidden API, or stealth browser synchronization is used.
-6. A capture sends no request to the provider.
+6. The service sends no request to the provider.
 7. Private content is not bypassed.
 8. User-supplied artifacts are distinct from provider-derived media.
 9. Raw Data Export archives are stored before parsing.
@@ -608,25 +492,22 @@ reader, database scanner, compatibility path, or import command is added here.
 11. Missing export categories do not prove deletion.
 12. Analysis is delegated to Knowledge.
 13. Delivery is at-least-once and handlers are idempotent.
-14. Provider capability changes are explicit runtime state.
-15. Media remains reference-only.
-16. Privacy deletion cannot erase another owner or an independent holding.
-17. Local deletion requests Knowledge erasure but never claims downstream completion.
-18. Reprocessing is bounded, owner-scoped, and replay-safe.
+14. Media remains reference-only.
+15. Privacy deletion cannot erase another owner or an independent holding.
+16. Local deletion requests Knowledge erasure but never claims downstream completion.
+17. Reprocessing is bounded, owner-scoped, and replay-safe.
 
-## 24. Evolution
+## 22. Evolution
 
 Initial milestones:
 
 1. URL/provenance model and explicit capture command.
 2. The text of a post from the browser extension.
 3. SocialSource event and Knowledge integration.
-4. Account connection with capability recording.
-5. Own-media observation where supported.
-6. Raw-first Data Export intake and first versioned parser.
-7. Completeness reports and unknown-record preservation.
-8. User-supplied media path and privacy controls.
-9. Complete privacy deletion and parser reprocessing. **Complete.**
-10. Migration of legacy captures through the separate fleet cutover plan.
+4. Raw-first Data Export intake and first versioned parser.
+5. Completeness reports and unknown-record preservation.
+6. User-supplied media path and privacy controls.
+7. Complete privacy deletion and parser reprocessing. **Complete.**
+8. Migration of legacy captures through the separate fleet cutover plan.
 
 Changes to acquisition authority, provider-session policy, or private-content handling require ADRs and coordinated workspace changesets.

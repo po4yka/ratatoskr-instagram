@@ -3,15 +3,15 @@
 > Status: Active development
 > Last reviewed: 2026-12-23
 
-Implementation plan items 1–9 are implemented. The official account lane, own-media scheduler,
-authenticated Data Export lane, and reprocessing mutation are disabled by default. The service binary
+The implementation plan is implemented. The authenticated Data Export lane and the reprocessing
+mutation are disabled by default. The service binary
 has no worker for privacy deletion yet. Data Export stores the exact ZIP before processing, uses parser
 `instagram-saved-posts-json-v1`, and reports capture/export gaps without deletion inference. Only
 synthetic/redacted export and reprocessing compatibility has been verified.
 
 ## Toolchain
 
-Rust/Tokio (pinned by `rust-toolchain.toml` at 1.100.1), SQLx/PostgreSQL, axum, tracing, Prometheus, Reqwest/Rustls, AES-256-GCM, and ZIP/Deflate inspection. NATS and PostgreSQL fixtures are required by the full gate.
+Rust/Tokio (pinned by `rust-toolchain.toml` at 1.100.1), SQLx/PostgreSQL, axum, tracing, Prometheus, and ZIP/Deflate inspection. NATS and PostgreSQL fixtures are required by the full gate.
 
 ## Code size limits
 
@@ -59,7 +59,7 @@ RATATOSKR__BUS__URL=nats://127.0.0.1:14225 cargo run -p ratatoskr-instagram-arch
 # product plane on 127.0.0.1:8095: GET /v1/instagram/*, POST/GET /v1/data-exports
 ```
 
-`deploy/systemd/instagram.conf.example` is the operator example: the loopback listeners `127.0.0.1:9082` and `127.0.0.1:8095`, the database URL, and the bus URL with `RATATOSKR__BUS__NKEY_SEED_PATH=/etc/ratatoskr/instagram.nkey`. `services/instagram-archive/tests/boot.rs::the_shipped_example_loads` loads it through the configuration loader, so it cannot rot. `deploy/systemd/ratatoskr-instagram.service` is the unit, and `services/instagram-archive/tests/unit_file.rs` compares it with the example. A capture needs no token of Meta.
+`deploy/systemd/instagram.conf.example` is the operator example: the loopback listeners `127.0.0.1:9082` and `127.0.0.1:8095`, the database URL, and the bus URL with `RATATOSKR__BUS__NKEY_SEED_PATH=/etc/ratatoskr/instagram.nkey`. `services/instagram-archive/tests/boot.rs::the_shipped_example_loads` loads it through the configuration loader, so it cannot rot. `deploy/systemd/ratatoskr-instagram.service` is the unit, and `services/instagram-archive/tests/unit_file.rs` compares it with the example. The service needs no token of Meta.
 
 A removal fact (`social.source.removed.v1`) is published again until Knowledge acknowledges it (XR-021 CONTRACTS.md R5-11). `RATATOSKR__TOMBSTONE__RESEND_AFTER_SECONDS` (default 600, 30 to 86400) and `RATATOSKR__TOMBSTONE__RESEND_CAP_SECONDS` (default 21600, at most 604800) set the timing; the process verifies the Edge-provisioned durable `ratatoskr_instagram_deletion_acks` on `ratatoskr_events` before it reports ready, so a local run against the bare `-js` fixture needs that durable created first (filter `evt.knowledge.deletion.acknowledged.v1`, explicit acknowledgement, 30 second ack wait). `services/instagram-archive/tests/deletion_acks.rs` runs the round trip against a private broker that enforces the shipped stanza, with the events stream's duplicate window shortened to 200 ms so a test can see the second copy of a message id.
 
@@ -70,26 +70,7 @@ invalid). Both listeners bind loopback only; the product plane trusts its caller
 `user_ref` because user authentication lives in `ratatoskr-platform`, so opening it beyond loopback
 is a deployment decision to make together with that boundary moving.
 
-Official OAuth stays off unless `RATATOSKR__OAUTH__ENABLED=true`. Enabling it requires all of:
-
-- client ID/secret, the exact HTTPS redirect URI, and Graph version `v26.0`;
-- the HTTPS Platform relay claim URL and its service bearer token;
-- `CURRENT_KEY_VERSION` plus `KEYRING`, encoded as comma-separated `version:base64-32-byte-key` entries;
-- bounded connect/request/total timeouts, response size, discovery retries, call budget, and flow TTL.
-
-All use the `RATATOSKR__OAUTH__` prefix shown by the config parser. Effective configuration and errors
-redact client secret, relay token, and key material. A separate Platform change must register the
-Instagram provider/callback and relay grant before operators enable this flag. Key retirement is an
-operator retention decision: keep every version needed to decrypt a live row; this item does not add
-a bulk re-encryption tool.
-
-Own-media traffic additionally requires `RATATOSKR__OWN_MEDIA__ENABLED=true`; the strict companion
-settings are `CADENCE_SECONDS`, `ACCOUNTS_PER_TICK`, `PAGES_PER_RUN`, and `CALL_BUDGET` under the
-same `RATATOSKR__OWN_MEDIA__` prefix. The loop consumes the immediate Tokio interval tick and starts
-only after one cadence. Tests call `run_due_once` directly and never sleep. Keep this flag off until
-the OAuth product has the reviewed permission and deployment authorization.
-
-Data Export additionally requires `RATATOSKR__DATA_EXPORT__ENABLED=true`, absolute disjoint
+Data Export requires `RATATOSKR__DATA_EXPORT__ENABLED=true`, absolute disjoint
 `BLOB_ROOT` and `STAGING_ROOT`, and `BEARER_TOKENS=owner-uuid:opaque-token[,..]`. Every archive,
 entry, path, ratio, poll, and batch limit is configured under the same prefix; defaults and exact
 HTTP/parser behavior are documented in `README.md`. Roots must be private and service-owned. Do not
@@ -144,13 +125,12 @@ consumer and the JetStream relay against the isolated NATS fixture.
 
 ## Workflow
 
-1. Verify the capability exists for the connected account type and current granted scopes.
-2. Record acquisition method and saved authority explicitly.
-3. Send no provider request for a capture; ask only the official API, about the own account.
-4. Store raw export/capture evidence before normalization and preserve unknown records.
-5. Test privacy, expiry, replay, importer limits, media policy, and no-cookie/no-hidden-API invariants.
+1. Record acquisition method and saved authority explicitly.
+2. Send no request to Instagram or Meta.
+3. Store raw export/capture evidence before normalization and preserve unknown records.
+4. Test privacy, replay, importer limits, media policy, and no-cookie/no-hidden-API invariants.
 
-Default tests use synthetic exports and no personal account credentials.
+Tests use synthetic exports and no account.
 
 ## After you clone
 

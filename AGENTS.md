@@ -1,7 +1,7 @@
 # Ratatoskr Instagram Agent Instructions
 
-This repository owns Instagram account integration, explicit captures and Data
-Export imports. It builds one service, `ratatoskr-instagram-archive`. `README.md` (Project status) and
+This repository owns explicit Instagram captures and Data Export imports. It builds one service,
+`ratatoskr-instagram-archive`. `README.md` (Project status) and
 `DEVELOPMENT.md` say what runs today. A more specific `AGENTS.md` below may tighten these rules.
 
 ## Working agreements
@@ -119,9 +119,8 @@ cargo test --locked -p ratatoskr-instagram-archive-service  # the service; needs
 
 ## Ownership
 
-This service owns Instagram account links and credentials, provider and media identity, own-account
-content, captures and their texts, acquisition and authority, Data Export runs, parser versions
-and raw archives, upstream availability, its inbox and outbox, and references to Knowledge analyses.
+This service owns provider and media identity, captures and their texts, acquisition and authority,
+Data Export runs, parser versions and raw archives, upstream availability, its inbox and outbox, and references to Knowledge analyses.
 
 It does not own Platform sessions or devices, local collections and tags, analysis or search
 (`ratatoskr-knowledge`), article extraction (`ratatoskr-extractor`), the state of a client such as
@@ -129,7 +128,7 @@ Telegram, or another provider's credentials.
 
 ## Invariants
 
-1. **The official account lane and the explicit capture lane stay separate**, each with its own
+1. **The Data Export lane and the explicit capture lane stay separate**, each with its own
    adapters, because each proves something different.
 2. Every stored source records its acquisition method and saved authority, and events keep both. The
    closed values and the ceiling of each mode are in `docs/CAPABILITY_MATRIX.md`; never raise one.
@@ -137,20 +136,19 @@ Telegram, or another provider's credentials.
    native Saved membership, and deleting it does not prove a native unsave. No supported API reads the
    native Saved list, so never publish or display that state as known.
 4. When a capability or fact is absent or uncertain, store `unknown` or a partial state.
-5. Use only official APIs, and send no request to the provider for a capture. Do not add server-side
-   browser login, passwords or MFA secrets, cookies, private endpoints, anti-bot bypass, or background
-   crawling outside an official authorized API. An experimental local connector needs its own ADR and security
-   scope, and cannot weaken these rules.
+5. Send no request to Instagram or Meta, and connect no account: Meta has no API for the own posts of
+   a personal account. Do not add server-side browser login, passwords or MFA secrets, cookies,
+   private endpoints, anti-bot bypass, or background crawling. An experimental local connector needs
+   its own ADR and security scope, and cannot weaken these rules.
 6. Do not bypass privacy, login, age or region controls. Keep the URL, the capture time, the text
    that the user sent and the optional note instead.
 7. Missing data is not deletion: hold to absence-in-export never causing deletion, and treat a failed
    request or a partial scan the same way.
-8. Tokens stay encrypted and versioned in this service. They never enter an event, a log, an error, a
-   client response or another service.
-9. Every account, capture and export is scoped to its internal owner.
-10. Read consent is not write consent. A provider write needs its own scope, explicit consent and an
-    audit record. No provider write exists today; the first one needs an ADR.
-11. Store a raw export or response before you parse it, and keep unknown sections. An archive, a
+8. The service holds no credential of Instagram or Meta. Its own secrets never enter an event, a log,
+   an error or a client response.
+9. Every capture and export is scoped to its internal owner.
+10. The first request to the provider, a read or a write, needs an ADR.
+11. Store a raw export before you parse it, and keep unknown sections. An archive, a
     caption, an embed, a filename or a media file is hostile input: never execute it.
 12. Captures and imports are idempotent. An ambiguous match stays a recorded conflict, not a merge.
 13. Metadata is not a media backup, and a user's upload is a separate artifact, not provider content.
@@ -164,7 +162,6 @@ Telegram, or another provider's credentials.
 
 | When you change | Read |
 |---|---|
-| Accounts, OAuth or own media | [Official account](docs/ENGINEERING_RULES.md#official-account-and-oauth) |
 | Capture intake or a client source | [Capture](docs/ENGINEERING_RULES.md#explicit-capture), `docs/CAPABILITY_MATRIX.md` |
 | Provider answers or availability | [Provider answers](docs/ENGINEERING_RULES.md#provider-answers-and-availability) |
 | Media bytes or deletion | [Media](docs/ENGINEERING_RULES.md#media), `docs/specs/privacy-deletion.md` |
@@ -175,7 +172,7 @@ Telegram, or another provider's credentials.
 ## Cross-repository changes
 
 Use a workspace changeset for a change to social, event, BlobStore or media contracts, the capture
-API, Knowledge inputs, article requests, OAuth callbacks or scopes, Data Export completeness,
+API, Knowledge inputs, article requests, Data Export completeness,
 deployment secrets, or a cutover. The order is contracts, consumers, then this producer. State
 compatibility, rollout, rollback, privacy, reprocessing or reindexing, and the authority users see.
 
@@ -184,7 +181,7 @@ compatibility, rollout, rollback, privacy, reprocessing or reindexing, and the a
 - A defect is a violated invariant, first of all false authority (2, 3), access bypass (5, 6),
   inferred deletion (7), credential exposure (8) and owner scope (9).
 - Report a finding with the file, the line, and the input, archive or state that fails.
-- Check that the change names its lane, and documents a new scope, write, raw store or retention.
+- Check that the change names its lane, and documents a new provider request, raw store or retention.
 - Skip style that `cargo fmt` or clippy checks, vendored skills, generated files and lockfiles.
 
 ## Completion criteria

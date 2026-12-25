@@ -2,10 +2,6 @@
 
 Required tests:
 
-- OAuth/account binding, encrypted credentials, refresh/revoke, scopes, and capability drift.
-- Own-media capability no-op, current-generation binding, bounded request grammar, strict synthetic
-  provider fixtures, durable cursor resume, completion-only watermark, atomic retained/refreshed/new
-  authority, downgrade-at-finalization refusal, raw BlobRef truth, and outbox idempotence.
 - URL classification/canonicalization and malicious URL cases.
 - Explicit Share/Browser capture idempotency and provenance.
 - Captured text: hand-over to Knowledge, newest wins, history, no loss by a link, one owner only, removal.
@@ -15,18 +11,18 @@ Required tests:
   terminal restart behavior. A local 60-second libFuzzer harness is available under `fuzz/`.
 - Missing-data versus deletion semantics.
 - Closed deletion completeness inventory; cross-owner refusal; preview/apply fidelity; capture
-  erasure; connection credential and media cleanup; idempotent outbox/audit replay and late Knowledge completion non-resurrection.
+  erasure; the end of an operation whose fact a removal deletes; idempotent outbox/audit replay and late Knowledge completion non-resurrection.
 - Parser reprocessing receipt/parser refusal; dry-run zero mutation and apply report fidelity;
   bounded checkpoint resume/replay; omission retention; CLI JSON/stdout/stderr/exit contract.
 - SQL schema initialization, outbox/inbox redelivery, and no-secret/content logging.
 - Planned workspace mobile/extension capture -> Instagram -> Knowledge flow.
 
-Fixtures are synthetic or user-authorized and scrubbed; no personal account is required in CI.
-Normal tests download no provider media and contact no live Instagram account.
+Fixtures are synthetic or user-authorized and scrubbed; no test needs an account or contacts
+Instagram.
 The admitted Data Export fixture is synthetic/redacted and proves parser behavior, not current
 compatibility with a real Instagram owner export. Adding such evidence requires a separately
 authorized, scrubbed fixture review; personal exports and media never enter the repository.
-No test proves live provider behavior, real-owner export compatibility, downstream Knowledge
+No test proves real-owner export compatibility, downstream Knowledge
 consumption, or fleet legacy cutover; those remain separate integration evidence boundaries.
 
 ## Test-first

@@ -8,11 +8,11 @@ Which source facts the service publishes, what they contain, and how the outbox 
 |---|---|
 | `social.source.captured.v1` | A source is preserved for the first time |
 | `social.source.updated.v1` | The content of a published source changed, or an operation waits for the analysis of a captured text |
-| `social.source.removed.v1` | A user removed the last local holding |
+| `social.source.removed.v1` | A user removed the capture |
 | `platform.operation.reported.v1` | An operation report. See [capture-intake.md](capture-intake.md) |
 
 - The fact commits in the transaction that writes the state change. If that transaction rolls back, no fact exists.
-- A capture gets exactly one captured fact, in the transaction that creates it, also when it has no text. A replay, a repeated own-media run and a repeated reconciliation add none.
+- A capture gets exactly one captured fact, in the transaction that creates it, also when it has no text. A replay and a repeated reconciliation add none.
 - Another capture of the same post publishes an update when a text of the post is known, also when that text did not change, because the update carries the operation that waits for Knowledge. Without a known text it publishes nothing.
 - An update carries the whole current snapshot. A consumer needs no earlier event.
 - Absence from a Data Export publishes nothing. It removes nothing and changes no upstream availability.
@@ -21,7 +21,7 @@ Which source facts the service publishes, what they contain, and how the outbox 
 
 - `event_id` is a UUIDv7 that is made when the fact is recorded. It never comes from `captured_at` or from the command, and a new capture never uses an old id again. Knowledge orders a removal against a capture by the time inside it.
 - `social_source_id` is a lowercase UUID that stays the same for every fact about one source of one owner.
-- For a capture it comes from the owner and the canonical permalink. For own media and Data Export it comes from the owner and the provider media identity, whatever the permalink, the caption, the username, the checkpoint or the generation.
+- For a capture it comes from the owner and the canonical permalink. For Data Export it comes from the owner and the provider media identity, whatever the permalink.
 - Two owners of the same post have different ids. Their `external_post_id` is the same.
 
 ## Snapshot
@@ -32,16 +32,14 @@ Which source facts the service publishes, what they contain, and how the outbox 
 | Lane | Acquisition | Authority |
 |---|---|---|
 | Capture | `browser_extension` when the text is known. Without one `share_extension`, `browser_extension` or `sent_link`, as the user first sent the post | `explicit_user_capture` |
-| Own media | `official_api` | `authoritative_platform_state` |
 | Data Export | `data_export` | `export_observation` |
 
-- A fact of a capture carries an `operation_id` exactly when the command that caused it waits for the analysis of a text. That member asks Knowledge to end the operation. Without a text there is nothing to analyse, so the service ends the operation itself. A fact of the other lanes carries none.
+- A fact of a capture carries an `operation_id` exactly when the command that caused it waits for the analysis of a text. That member asks Knowledge to end the operation. Without a text there is nothing to analyse, so the service ends the operation itself. A fact of a Data Export carries none.
 - No field claims membership of the native Saved list or a complete account history.
-- The author is never set today. The publication time is set only when the provider gave one, which is own media. It is never inferred from the capture time.
+- The author and the publication time are never set today. No time is inferred from the capture time.
 - Media bytes are not archived, so the media list is empty. The snapshot is `partial` with a warning that names the gap, `social.source.media_not_archived`, or `social.source.export_observation_partial` for Data Export. A provider URL never becomes a `BlobRef`, and no bytes are embedded.
 - A capture without a text also has the warning `social.source.text_not_captured`.
-- The upstream availability of a capture is always `available`. It means that the user had the post in front of them or its link in hand at `captured_at`. Nobody asks Instagram, so it is not a statement about the post after that time. The contract has no value for "not known".
-- An own-media snapshot also carries the sync checkpoint of its run.
+- The upstream availability of a capture is always `available`. It means that the user had the post in front of them or its link in hand at `captured_at`. The service sends no request to Instagram or Meta, so it is not a statement about the post after that time. The contract has no value for "not known".
 - `captured_at` of a capture fact is the newer of the time of the capture and the time of its current text.
 - The capture note and other private capture data never appear in a payload, a header or a log line.
 
@@ -56,7 +54,7 @@ The digest of a capture snapshot is the SHA-256 of the canonical JSON of this ob
 ```
 
 - One function computes it from the snapshot. The digest depends on the post and the text, not on the time or the operation. A capture without a text has the `caption` `null`. Another text gives another digest, and the same text gives the same one.
-- An own-media digest covers the provider media id, the permalink, the caption, the publication time and the media. A Data Export digest covers the normalized record.
+- A Data Export digest covers the normalized record.
 
 ## Removals
 
@@ -64,8 +62,8 @@ The digest of a capture snapshot is the SHA-256 of the canonical JSON of this ob
 - A tombstone and its removal fact commit together, and a second tombstone of the same capture adds nothing.
 - When the owner captures a removed post again, the service publishes a captured fact with the new time. Knowledge accepts it, because its `event_id` is later than the one of the removal.
 - A removal deletes the texts of the capture and its captured and updated facts from the outbox, also a fact that no relay published yet. The archive then holds no copy of the text.
+- Knowledge ends the operation of a fact that it receives. When the removal deletes a fact that no relay published yet and that fact carries an operation, the same transaction reports the operation `failed` with `social.source.unavailable`, not retryable. It is the end that a late command for a removed post gets too.
 - The fact holds only the source identity, the owner, the reason and the removal time. It says nothing about a deletion on Instagram or about the native Saved list.
-- [privacy-deletion.md](privacy-deletion.md) says when a remaining holding suppresses the fact.
 - The service reports local erasure and the delivery of the removal separately. It never reports data in Knowledge as deleted without evidence from Knowledge.
 
 ## Delivery

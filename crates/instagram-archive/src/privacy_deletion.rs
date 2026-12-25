@@ -5,49 +5,18 @@ mod inventory;
 
 use uuid::Uuid;
 
-use crate::publishing::{
-    append_removal_fact, append_source_removal_fact, instant_from_time, own_media_source_identity,
-    source_identity,
-};
+use crate::publishing::{append_removal_fact, instant_from_time, source_identity};
 use crate::{Database, PersistenceError};
 
-pub use inventory::{
-    CAPTURE_DELETION_CLASSIFICATIONS, CONNECTION_DELETION_CLASSIFICATIONS, OWNED_DATA_CLASSES,
-};
+pub use inventory::{CAPTURE_DELETION_CLASSIFICATIONS, OWNED_DATA_CLASSES};
 
 /// One Instagram-owned database table or protected `BlobStore` class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum OwnedDataClass {
-    /// `instagram_archive.accounts`.
-    Accounts,
-    /// `instagram_archive.account_capabilities`.
-    AccountCapabilities,
-    /// `instagram_archive.account_credential_audit`.
-    AccountCredentialAudit,
-    /// `instagram_archive.account_permission_observations`.
-    AccountPermissionObservations,
-    /// `instagram_archive.credentials`.
-    Credentials,
-    /// `instagram_archive.oauth_flows`.
-    OAuthFlows,
-    /// `instagram_archive.provider_api_usage`.
-    ProviderApiUsage,
-    /// `instagram_archive.profiles`.
-    Profiles,
     /// `instagram_archive.media`.
     Media,
-    /// `instagram_archive.media_relations`.
-    MediaRelations,
     /// `instagram_archive.media_revisions`.
     MediaRevisions,
-    /// `instagram_archive.own_media_sync_state`.
-    OwnMediaSyncState,
-    /// `instagram_archive.own_media_sync_runs`.
-    OwnMediaSyncRuns,
-    /// `instagram_archive.own_media_sync_items`.
-    OwnMediaSyncItems,
-    /// `instagram_archive.own_media_authority`.
-    OwnMediaAuthority,
     /// `instagram_archive.captures`.
     Captures,
     /// `instagram_archive.capture_texts`.
@@ -95,21 +64,8 @@ impl OwnedDataClass {
     #[must_use]
     pub const fn key(self) -> &'static str {
         match self {
-            Self::Accounts => "table:accounts",
-            Self::AccountCapabilities => "table:account_capabilities",
-            Self::AccountCredentialAudit => "table:account_credential_audit",
-            Self::AccountPermissionObservations => "table:account_permission_observations",
-            Self::Credentials => "table:credentials",
-            Self::OAuthFlows => "table:oauth_flows",
-            Self::ProviderApiUsage => "table:provider_api_usage",
-            Self::Profiles => "table:profiles",
             Self::Media => "table:media",
-            Self::MediaRelations => "table:media_relations",
             Self::MediaRevisions => "table:media_revisions",
-            Self::OwnMediaSyncState => "table:own_media_sync_state",
-            Self::OwnMediaSyncRuns => "table:own_media_sync_runs",
-            Self::OwnMediaSyncItems => "table:own_media_sync_items",
-            Self::OwnMediaAuthority => "table:own_media_authority",
             Self::Captures => "table:captures",
             Self::CaptureTexts => "table:capture_texts",
             Self::CaptureOperations => "table:capture_operations",
@@ -154,14 +110,10 @@ impl OwnedDataClass {
 /// The effect one target-specific deletion plan can have on one owned class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeletionAction {
-    /// Physically erase target-owned content or credentials.
+    /// Physically erase target-owned content.
     Delete,
-    /// Remove only the target-specific reference.
-    Detach,
     /// Keep bounded, content-free audit or delivery evidence.
     RetainAudit,
-    /// Keep storage required by another authorized holding.
-    RetainShared,
     /// The class cannot contain data for this target kind.
     NotApplicable,
 }
@@ -170,9 +122,7 @@ impl DeletionAction {
     const fn as_str(self) -> &'static str {
         match self {
             Self::Delete => "delete",
-            Self::Detach => "detach",
             Self::RetainAudit => "retain_audit",
-            Self::RetainShared => "retain_shared",
             Self::NotApplicable => "not_applicable",
         }
     }
@@ -180,9 +130,7 @@ impl DeletionAction {
     fn from_str(value: &str) -> Option<Self> {
         match value {
             "delete" => Some(Self::Delete),
-            "detach" => Some(Self::Detach),
             "retain_audit" => Some(Self::RetainAudit),
-            "retain_shared" => Some(Self::RetainShared),
             "not_applicable" => Some(Self::NotApplicable),
             _ => None,
         }
@@ -203,8 +151,6 @@ pub struct DataClassDisposition {
 pub enum DeletionTarget {
     /// One explicit capture and its capture-specific intent.
     Capture(Uuid),
-    /// One official Instagram account connection.
-    Connection(Uuid),
 }
 
 /// Stable replay identity and owner authorization for a deletion request.
@@ -214,7 +160,7 @@ pub struct DeletionRequest {
     pub operation_id: Uuid,
     /// Internal owner identity authenticated by the caller.
     pub user_ref: Uuid,
-    /// Capture or official connection to remove locally.
+    /// Capture to remove locally.
     pub target: DeletionTarget,
 }
 
@@ -259,7 +205,7 @@ pub enum PrivacyDeletionError {
     /// A canonical downstream removal request could not be appended.
     #[error("the local source removal request could not be published")]
     Publication(#[from] crate::publishing::PublishError),
-    /// Owned persistence failed without exposing content or credentials.
+    /// Owned persistence failed without exposing content
     #[error(transparent)]
     Persistence(#[from] PersistenceError),
 }
@@ -293,7 +239,7 @@ impl<'a> DeletionStore<'a> {
             .await
             .map_err(PersistenceError::Query)?;
         require_owned_locked(&mut transaction, request).await?;
-        let plan = build_plan(request);
+        let plan = build_plan();
         transaction
             .rollback()
             .await
@@ -323,7 +269,7 @@ impl<'a> DeletionStore<'a> {
             .await
             .map_err(PersistenceError::Query)?;
         require_owned_locked(&mut transaction, request).await?;
-        let effects = build_plan(request);
+        let effects = build_plan();
         let (target_kind, target_id) = target_parts(request.target);
         sqlx::query(
             "insert into instagram_archive.deletion_operations \
@@ -420,12 +366,8 @@ async fn load_existing(
     }))
 }
 
-fn build_plan(request: DeletionRequest) -> Vec<DeletionEffectCount> {
-    let classifications = match request.target {
-        DeletionTarget::Capture(_) => CAPTURE_DELETION_CLASSIFICATIONS,
-        DeletionTarget::Connection(_) => CONNECTION_DELETION_CLASSIFICATIONS,
-    };
-    let mut effects = classifications
+fn build_plan() -> Vec<DeletionEffectCount> {
+    let mut effects = CAPTURE_DELETION_CLASSIFICATIONS
         .iter()
         .map(|entry| DeletionEffectCount {
             class: entry.class,
@@ -433,13 +375,9 @@ fn build_plan(request: DeletionRequest) -> Vec<DeletionEffectCount> {
             affected_count: 0,
         })
         .collect::<Vec<_>>();
-    let target_class = match request.target {
-        DeletionTarget::Capture(_) => OwnedDataClass::Captures,
-        DeletionTarget::Connection(_) => OwnedDataClass::Accounts,
-    };
     if let Some(effect) = effects
         .iter_mut()
-        .find(|effect| effect.class == target_class)
+        .find(|effect| effect.class == OwnedDataClass::Captures)
     {
         effect.affected_count = 1;
     }
@@ -458,13 +396,6 @@ async fn require_owned_locked(
         .fetch_optional(&mut **transaction)
         .await
         .map_err(PersistenceError::Query)?,
-        DeletionTarget::Connection(account_id) => sqlx::query_scalar(
-            "select user_ref from instagram_archive.accounts where account_id = $1 for update",
-        )
-        .bind(account_id)
-        .fetch_optional(&mut **transaction)
-        .await
-        .map_err(PersistenceError::Query)?,
     };
     if owner != Some(request.user_ref) {
         return Err(PrivacyDeletionError::TargetNotFound);
@@ -475,6 +406,5 @@ async fn require_owned_locked(
 const fn target_parts(target: DeletionTarget) -> (&'static str, Uuid) {
     match target {
         DeletionTarget::Capture(id) => ("capture", id),
-        DeletionTarget::Connection(id) => ("connection", id),
     }
 }
