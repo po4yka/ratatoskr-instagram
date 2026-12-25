@@ -345,6 +345,8 @@ The host runs one PostgreSQL database, `ratatoskr`, and every service connects t
 
 ## Project status
 
-Offered: capture by link and with the text from the browser extension. Data Export import is built, but no route of Platform leads to the upload yet.
+Offered: capture by link and with the text from the browser extension, and import of a Data Export, which the user uploads to Platform at `/v1/social-exports/instagram`. Platform offers the upload only while this service has the Data Export lane enabled. The lane is disabled by default.
 
-The process foundation, explicit capture, SocialSource outbox, synthetic-fixture-backed Data Export intake, and the lifecycle controls are implemented and gated locally. The service binary runs the browser-command consumer, the outbox relay and the deletion-acknowledgement consumer, and optionally the Data Export worker. Nothing in it starts privacy deletion or Knowledge completion linkage yet. Real-export parser compatibility and the legacy monolith cutover remain future work. `DEVELOPMENT.md` records the exact local and CI gate commands.
+The service binary always runs the capture-command consumer, the outbox relay with its upkeep, the deletion-acknowledgement consumer and the read routes. With the lane enabled it also receives archives and runs the worker that imports them and publishes their posts in portions. An operator can classify a finished import again with `reprocess-export`.
+
+The library can also delete a capture for privacy and link a completed analysis to a capture, but the service starts neither. No test proves the import with a real export: every fixture is synthetic. `DEVELOPMENT.md` records the exact local and CI gate commands.
