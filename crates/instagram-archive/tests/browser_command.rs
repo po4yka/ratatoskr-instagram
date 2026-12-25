@@ -156,7 +156,6 @@ async fn every_other_acquisition_method_is_rejected() {
         "share_extension",
         "public_resolution",
         "data_export",
-        "legacy_import",
         "carrier_pigeon",
     ] {
         decode_browser_capture_command(

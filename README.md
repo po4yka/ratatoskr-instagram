@@ -52,8 +52,8 @@ It does not run hidden browser login automation, scrape a user's private Saved f
 Every normalized source records acquisition method and saved-state authority:
 
 ```text
-acquisition = OfficialApi | ShareExtension | BrowserExtension | SentLink | PublicResolution | DataExport | LegacyImport
-saved_authority = AuthoritativePlatformState | ExplicitUserCapture | ExportObservation | LegacyObservation
+acquisition = OfficialApi | ShareExtension | BrowserExtension | SentLink | PublicResolution | DataExport
+saved_authority = AuthoritativePlatformState | ExplicitUserCapture | ExportObservation
 ```
 
 Typical public capture:

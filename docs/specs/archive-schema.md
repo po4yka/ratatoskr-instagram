@@ -24,8 +24,8 @@ The PostgreSQL schema `instagram_archive`, which only `ratatoskr-instagram` owns
 
 ## What the database enforces
 
-- **Acquisition method.** The media and capture tables accept only `official_api`, `share_extension`, `browser_extension`, `sent_link`, `public_resolution`, `data_export` and `legacy_import`.
-- **Saved authority.** The same tables accept only `explicit_user_capture`, `export_observation`, `authoritative_platform_state` and `legacy_observation`.
+- **Acquisition method.** The media and capture tables accept only `official_api`, `share_extension`, `browser_extension`, `sent_link`, `public_resolution` and `data_export`.
+- **Saved authority.** The same tables accept only `explicit_user_capture`, `export_observation` and `authoritative_platform_state`.
 - **Import state.** A run is `received`, `inspected`, `parsed`, `reconciled` or `failed`.
 - **Lifecycle state.** A capture is `preserved` or `tombstoned`. The state columns of deletion and reprocessing are closed too. Checkpoint and effect constraints stop a second completion of the same item.
 - Each of these rules is a named CHECK constraint. The database refuses any other value.

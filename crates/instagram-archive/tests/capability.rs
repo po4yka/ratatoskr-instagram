@@ -4,29 +4,27 @@
 //!
 //! The contract vocabularies pinned here are copied from
 //! `ratatoskr-contracts` `crates/social-contracts/src/vocabulary.rs` at
-//! revision `361fe94` (2026-08-25), recorded in `docs/CAPABILITY_MATRIX.md`.
+//! the revision that `Cargo.toml` pins, recorded in `docs/CAPABILITY_MATRIX.md`.
 
 use ratatoskr_instagram_archive::capability::{
     AcquisitionMode, NATIVE_SAVED_LIST_SYNC, SavedAuthority, SupportStatus,
 };
 
 /// The `AcquisitionMethod` vocabulary of the pinned `ratatoskr-social-contracts`.
-const CONTRACT_ACQUISITION_METHODS: [&str; 7] = [
+const CONTRACT_ACQUISITION_METHODS: [&str; 6] = [
     "official_api",
     "share_extension",
     "browser_extension",
     "sent_link",
     "public_resolution",
     "data_export",
-    "legacy_import",
 ];
 
-/// The `SavedAuthority` vocabulary of `ratatoskr-social-contracts@361fe94`.
-const CONTRACT_SAVED_AUTHORITIES: [&str; 4] = [
+/// The `SavedAuthority` vocabulary of the pinned `ratatoskr-social-contracts`.
+const CONTRACT_SAVED_AUTHORITIES: [&str; 3] = [
     "explicit_user_capture",
     "export_observation",
     "authoritative_platform_state",
-    "legacy_observation",
 ];
 
 /// The documented matrix row for one mode: wire methods plus authority ceiling.
@@ -37,13 +35,11 @@ struct Expected {
     ceiling: SavedAuthority,
 }
 
-fn documented_matrix() -> [Expected; 5] {
-    use AcquisitionMode::{
-        DataExport, ExplicitCapture, LegacyImport, OwnAccountSync, PublicResolution,
-    };
+fn documented_matrix() -> [Expected; 4] {
+    use AcquisitionMode::{DataExport, ExplicitCapture, OwnAccountSync, PublicResolution};
     use SavedAuthority::{
         AuthoritativePlatformState as Authoritative, ExplicitUserCapture as Explicit,
-        ExportObservation as Export, LegacyObservation as Legacy,
+        ExportObservation as Export,
     };
     [
         Expected {
@@ -65,11 +61,6 @@ fn documented_matrix() -> [Expected; 5] {
             mode: DataExport,
             wire_methods: &["data_export"],
             ceiling: Export,
-        },
-        Expected {
-            mode: LegacyImport,
-            wire_methods: &["legacy_import"],
-            ceiling: Legacy,
         },
     ]
 }
@@ -97,33 +88,8 @@ fn each_mode_resolves_to_its_documented_capability() {
     seen.sort_unstable();
     assert_eq!(
         inventory, seen,
-        "the mode inventory is exactly the five documented modes"
+        "the mode inventory is exactly the four documented modes"
     );
-}
-
-#[test]
-fn no_mode_reports_supported_while_its_lane_is_unimplemented() {
-    for mode in AcquisitionMode::ALL {
-        if mode == AcquisitionMode::ExplicitCapture {
-            continue; // implemented by plan item 3; see the dedicated test below.
-        }
-        if mode == AcquisitionMode::PublicResolution {
-            continue; // no request is made; see the dedicated test below.
-        }
-        if mode == AcquisitionMode::OwnAccountSync {
-            continue; // no request is made; see the dedicated test below.
-        }
-        if mode == AcquisitionMode::DataExport {
-            continue; // implemented by plan item 8; see capability.rs and data_export.rs.
-        }
-        let status = mode.capability().status;
-        assert_ne!(
-            status,
-            SupportStatus::Supported,
-            "{mode:?} must not claim support before its plan item lands"
-        );
-        assert_eq!(status, SupportStatus::Planned);
-    }
 }
 
 #[test]
@@ -259,6 +225,5 @@ fn authority_wire_value(authority: SavedAuthority) -> &'static str {
         SavedAuthority::AuthoritativePlatformState => "authoritative_platform_state",
         SavedAuthority::ExplicitUserCapture => "explicit_user_capture",
         SavedAuthority::ExportObservation => "export_observation",
-        SavedAuthority::LegacyObservation => "legacy_observation",
     }
 }

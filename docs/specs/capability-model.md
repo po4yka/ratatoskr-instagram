@@ -4,7 +4,7 @@ Which ways of acquiring Instagram content exist and the strongest claim each one
 
 ## Acquisition modes
 
-There are exactly five modes. A total lookup returns, for each one, a support status (`Supported`, `Planned` or `NotSupported`), the wire acquisition methods and the authority ceiling.
+There are exactly four modes. A total lookup returns, for each one, a support status (`Supported` or `NotSupported`), the wire acquisition methods and the authority ceiling.
 
 | Mode | Status | Wire methods | Authority ceiling |
 |---|---|---|---|
@@ -12,9 +12,7 @@ There are exactly five modes. A total lookup returns, for each one, a support st
 | `PublicResolution` | `NotSupported` | `public_resolution` | `explicit_user_capture` |
 | `OwnAccountSync` | `NotSupported` | `official_api` | `authoritative_platform_state` |
 | `DataExport` | `Supported` | `data_export` | `export_observation` |
-| `LegacyImport` | `Planned` | `legacy_import` | `legacy_observation` |
 
-- A mode stays `Planned` until the change that builds its lane also changes the status and its test.
 - `PublicResolution` and `OwnAccountSync` are `NotSupported`, because the service sends no request to Instagram or Meta and connects no account. The modes stay in the model, because the contract vocabulary has their methods.
 - No lookup or conversion raises the authority of a record above the ceiling of its mode.
 - The method and authority values equal the `AcquisitionMethod` and `SavedAuthority` vocabularies of the pinned `ratatoskr-social-contracts` crate, value for value. Exactly one local mode produces each contract method.

@@ -2,7 +2,7 @@
 
 Status: authoritative for this repository. Records what `ratatoskr-instagram` can acquire from Instagram, what each acquisition mode is allowed to prove about saved state, and how the model aligns with the published social contracts.
 
-The monolith resolved public embeds and took manual captures without a capability model, so gaps were silent: records existed whose provenance nobody could explain, and absence was indistinguishable from deletion. This matrix exists so that cannot recur. The executable form of everything below lives in `crates/instagram-archive/src/capability.rs` and the matching `tests/`; the behavior contract lives in [`capability-model`](specs/capability-model.md).
+Every record has a provenance that the matrix explains, and absence is never read as deletion. The executable form of everything below lives in `crates/instagram-archive/src/capability.rs` and the matching `tests/`; the behavior contract lives in [`capability-model`](specs/capability-model.md).
 
 ## The matrix
 
@@ -14,7 +14,6 @@ The monolith resolved public embeds and took manual captures without a capabilit
 | `PublicResolution` | NotSupported | `public_resolution` | `explicit_user_capture` |
 | `OwnAccountSync` | NotSupported | `official_api` | `authoritative_platform_state` |
 | `DataExport` | Supported | `data_export` | `export_observation` |
-| `LegacyImport` | Planned | `legacy_import` | `legacy_observation` |
 
 ## Stated non-capabilities
 
@@ -31,7 +30,6 @@ The authority ceiling is data on the mode, not caller discipline:
 - `ExplicitCapture` and `PublicResolution` may never exceed `explicit_user_capture`. The text that the browser extension sends is evidence of the post at `captured_at`, not of the native saved state.
 - `OwnAccountSync` has the ceiling `authoritative_platform_state`. No lane produces it today.
 - `DataExport` may never exceed `export_observation`: exports show past state without live authority.
-- `LegacyImport` may never exceed `legacy_observation`: migrated records are worth exactly what the monolith proved.
 
 Nothing in the module offers a conversion that raises authority above a mode's ceiling. Downstream events preserve these values unchanged (`ratatoskr-knowledge` and clients must be able to trust the label).
 
@@ -48,7 +46,7 @@ First reviewed against `po4yka/ratatoskr-contracts` revision `361fe94` (2026-08-
 | Contract concept | Local counterpart | Verdict |
 |---|---|---|
 | `AcquisitionMethod` (6 closed variants) | one wire method per variant, owned by exactly one `AcquisitionMode` | aligned, exhaustive |
-| `SavedAuthority` (4 closed variants) | `SavedAuthority` mirror; reachable set equals the vocabulary via mode ceilings | aligned, exhaustive |
+| `SavedAuthority` (3 closed variants) | `SavedAuthority` mirror; reachable set equals the vocabulary via mode ceilings | aligned, exhaustive |
 | `UpstreamAvailability` (`available`, `unavailable`, `deleted_upstream`) | always `available`, because each lane publishes only what it was given | aligned; the vocabulary has no value for "not known" |
 | `CaptureCompleteness` (`complete`, `partial`) | set to `partial` in every published source snapshot | aligned; no lane claims a complete media backup |
 | `SocialFolderMembership` | not applicable | Instagram exposes no provider-native saved-folder membership through a supported surface |

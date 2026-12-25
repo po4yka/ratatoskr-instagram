@@ -82,11 +82,10 @@ create table instagram_archive.media (
     constraint media_acquisition_method_check
         check (acquisition_method in
             ('official_api', 'share_extension', 'browser_extension', 'sent_link',
-             'public_resolution', 'data_export', 'legacy_import')),
+             'public_resolution', 'data_export')),
     constraint media_saved_authority_check
         check (saved_authority in
-            ('explicit_user_capture', 'export_observation', 'authoritative_platform_state',
-             'legacy_observation')),
+            ('explicit_user_capture', 'export_observation', 'authoritative_platform_state')),
     constraint media_upstream_status_check
         check (upstream_status in ('available', 'unavailable', 'deleted', 'private', 'unknown'))
 );
@@ -155,11 +154,10 @@ create table instagram_archive.captures (
     constraint captures_acquisition_method_check
         check (acquisition_method in
             ('official_api', 'share_extension', 'browser_extension', 'sent_link',
-             'public_resolution', 'data_export', 'legacy_import')),
+             'public_resolution', 'data_export')),
     constraint captures_saved_authority_check
         check (saved_authority in
-            ('explicit_user_capture', 'export_observation', 'authoritative_platform_state',
-             'legacy_observation')),
+            ('explicit_user_capture', 'export_observation', 'authoritative_platform_state')),
     constraint captures_client_source_check
         check (client_source in
             ('ios_share_extension', 'android_share_target', 'browser_extension', 'sent_link',

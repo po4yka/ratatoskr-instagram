@@ -274,10 +274,9 @@ async fn reconcile_record(
     .map_err(PersistenceError::Query)
     .map_err(ReceiptError::from)?;
 
-    let stronger = matches.first().is_some_and(|row| {
-        !matches!(row.1.as_str(), "data_export" | "legacy_import")
-            || !matches!(row.2.as_str(), "export_observation" | "legacy_observation")
-    });
+    let stronger = matches
+        .first()
+        .is_some_and(|row| row.1 != "data_export" || row.2 != "export_observation");
     if !stronger {
         sqlx::query(
             "update instagram_archive.media
