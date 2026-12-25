@@ -1,0 +1,14 @@
+# The build context is the source tree and nothing else: a local `target/` is gigabytes, `local/`
+# can hold a personal export, and the rest is history, CI and agent configuration that no build step
+# reads.
+target/
+fuzz/target/
+local/
+.git/
+.github/
+.omo/
+.agents/
+.claude/
+.codex/
+.env
+.env.*

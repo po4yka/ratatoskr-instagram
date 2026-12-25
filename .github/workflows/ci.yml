@@ -154,3 +154,116 @@ jobs:
           tool: cargo-deny
       - run: cargo deny --locked check
       - run: cargo deny --config deny.toml --manifest-path fuzz/Cargo.toml --locked check
+
+  # The artifact the deployment runs, built for the architecture it runs on, and started once.
+  #
+  # The gate above certifies an x86-64 build. The target is `aarch64` with glibc 2.36
+  # (`ratatoskr-workspace/docs/DEPLOYMENT_TARGET.md`), so this job builds the Dockerfile natively on
+  # an arm64 runner and answers the one question the suite cannot: does the thing we ship start on
+  # the thing we ship it to. A native runner, not QEMU: this repository is public, so GitHub's arm64
+  # runners cost nothing, and emulating the build takes hours.
+  artifact:
+    name: linux/arm64 artifact
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the image
+        run: |
+          docker build \
+            --build-arg RATATOSKR_GIT_SHA="$GITHUB_SHA" \
+            --tag ratatoskr-instagram:ci .
+
+      # The deployable set, exactly. `export` is the stage `ratatoskr-workspace`'s
+      # reusable-release-artifact workflow publishes; its check refuses a binary no unit starts as
+      # firmly as a missing one.
+      - name: The export stage holds exactly the archive service, for aarch64
+        run: |
+          set -euo pipefail
+          docker buildx build \
+            --target export \
+            --build-arg RATATOSKR_GIT_SHA="$GITHUB_SHA" \
+            --output "type=local,dest=$RUNNER_TEMP/export" .
+          actual=$(python3 -c 'import os, sys; print(" ".join(sorted(os.listdir(sys.argv[1]))))' "$RUNNER_TEMP/export")
+          if [ "$actual" != "ratatoskr-instagram-archive" ]; then
+            echo "::error::the export stage holds '$actual', expected 'ratatoskr-instagram-archive'"
+            exit 1
+          fi
+          file "$RUNNER_TEMP/export/ratatoskr-instagram-archive" | tee /dev/stderr | grep -q 'ARM aarch64'
+
+      # Start, ready, SIGTERM, exit 0, against the real artifact. The service is never ready without
+      # its bus and the two durables that Edge provisions, so the job starts a broker and creates
+      # them. The configuration is the shipped example. Only the database URL differs, and the nkey
+      # seed is left out, because this broker has no accounts. `--network host` for all, so every
+      # address is 127.0.0.1 as in the example.
+      - name: The artifact serves and stops cleanly
+        run: |
+          set -euo pipefail
+          docker run -d --name smoke-db --network host \
+            -e POSTGRES_USER=instagram -e POSTGRES_PASSWORD=instagram -e POSTGRES_DB=instagram \
+            -e POSTGRES_INITDB_ARGS="--locale-provider=icu --icu-locale=und-x-icu --encoding=UTF8" \
+            postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
+          docker run -d --name smoke-bus --network host \
+            nats:2.15.4-alpine@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523 -js
+          for _ in $(seq 1 60); do
+            if docker exec smoke-db pg_isready -h 127.0.0.1 -U instagram -d instagram >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          docker run --rm --network host -e NATS_URL=nats://127.0.0.1:4222 \
+            natsio/nats-box:0.19.3@sha256:fbdf67cb49333afc50e2003c6857845d1ed9cf822d2b886cc5658ebf3c754b07 \
+            sh -euc '
+              nats stream add ratatoskr_commands --subjects "cmd.>" --defaults
+              nats stream add ratatoskr_events --subjects "evt.>" --defaults
+              nats consumer add ratatoskr_commands ratatoskr_instagram_browser_capture --pull \
+                --filter cmd.instagram.capture.requested.v1 --ack explicit --wait 30s --defaults
+              nats consumer add ratatoskr_events ratatoskr_instagram_deletion_acks --pull \
+                --filter evt.knowledge.deletion.acknowledged.v1 --ack explicit --wait 30s --defaults
+            ' >/dev/null
+          grep '^RATATOSKR__' deploy/systemd/instagram.conf.example \
+            | grep -v '^RATATOSKR__BUS__NKEY_SEED_PATH=' \
+            | sed 's#^\(RATATOSKR__STORAGE__DATABASE_URL\)=.*#\1=postgres://instagram:instagram@127.0.0.1:5432/instagram#' \
+            > "$RUNNER_TEMP/smoke.env"
+          docker run --rm --network host --env-file "$RUNNER_TEMP/smoke.env" \
+            ratatoskr-instagram:ci check-config >/dev/null
+          docker run -d --name smoke --network host \
+            --env-file "$RUNNER_TEMP/smoke.env" ratatoskr-instagram:ci
+          ready=no
+          for _ in $(seq 1 60); do
+            if curl -sf http://127.0.0.1:9082/health/ready; then ready=yes; break; fi
+            sleep 1
+          done
+          if [ "$ready" != yes ]; then
+            curl -s http://127.0.0.1:9082/health/ready >&2 || true
+            docker logs smoke >&2
+            echo "::error::the service did not report ready within 60 s"
+            exit 1
+          fi
+          curl -sf http://127.0.0.1:9082/version | tee /dev/stderr | grep -q "$GITHUB_SHA"
+          docker stop -t 40 smoke
+          code=$(docker inspect -f '{{.State.ExitCode}}' smoke)
+          if [ "$code" != 0 ]; then
+            docker logs smoke >&2
+            echo "::error::the service exited $code after SIGTERM"
+            exit 1
+          fi
+          docker rm -f smoke smoke-db smoke-bus
+
+  # The artifact of this commit, published only after the gate and the arm64 smoke test have passed
+  # on it: `ghcr.io/po4yka/ratatoskr-instagram:sha-<commit>` with SHA256SUMS, an SPDX SBOM and a
+  # build-provenance attestation. The steps live once, in ratatoskr-workspace
+  # (`docs/specs/release-artifacts.md`). A tag that already exists is never moved.
+  release-artifact:
+    needs: [gate, artifact]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      packages: write      # push to ghcr.io
+      id-token: write      # the OIDC token the attestation is signed with
+      attestations: write  # record the attestation against this repository
+    uses: po4yka/ratatoskr-workspace/.github/workflows/reusable-release-artifact.yml@42353aa155bf415d51dce8a94a2b55ecb5d5a05c # zizmor: ignore[stale-action-refs,ref-version-mismatch]

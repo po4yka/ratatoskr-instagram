@@ -50,6 +50,10 @@ disposable databases and its own JetStream stream/consumer; missing fixtures fai
 CI additionally runs the 850-line file ratchet and a guard asserting this command list is
 byte-identical to `.github/workflows/ci.yml`.
 
+The jobs `artifact` and `release-artifact` build and publish the `linux/arm64` binary
+([service runtime](docs/specs/service-runtime.md#release-artifact)). The `Dockerfile` names the Rust
+version of `rust-toolchain.toml` a second time: change both together.
+
 ## Local run
 
 ```bash
