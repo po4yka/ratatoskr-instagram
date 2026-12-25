@@ -12,7 +12,7 @@
 - **Export snapshot:** immutable user-provided archive and parser report.
 - **Privacy deletion:** owner-authorized erasure of a capture with content-free audit, local resurrection guard, and downstream deletion request.
 - **Parser reprocessing:** deterministic dry-run/apply over one retained immutable export receipt;
-  not a database migration or legacy import.
+  not a database migration.
 
 ## Invariants
 

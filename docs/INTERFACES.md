@@ -31,5 +31,4 @@ Generic article extraction is delegated only for external article URLs, not used
 The completeness report exposes sorted gap identities only to its owner and explicitly disclaims complete
 account history, native Saved membership, unsave, and deletion authority.
 
-Legacy monolith import is not an interface of this repository. Fleet cutover must coordinate that
-separately; parser reprocessing accepts only this service's immutable Data Export receipts.
+Parser reprocessing accepts only this service's immutable Data Export receipts.

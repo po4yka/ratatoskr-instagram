@@ -36,5 +36,4 @@ Captures/notes, private/unavailable references, Data Exports, media artifacts, a
 - **Fabricated media backup:** an expiring CDN URL never becomes a BlobRef. Events declare partial completeness and empty media attachments until a separate
   reviewed byte-download policy exists.
 
-Re-review for any account connection or provider request, private media retrieval, automated downloads,
-or legacy monolith import.
+Re-review for any account connection or provider request, private media retrieval, or automated downloads.

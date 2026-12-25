@@ -478,9 +478,6 @@ registered layout/parser. Dry-run is read-only; apply shares its deterministic p
 bounded checkpoints, resumes idempotently, and retains old evidence for omissions. It is not schema
 migration. Development still uses one in-place `schema.sql` and disposable databases.
 
-Legacy monolith import remains outside this repository item and belongs to fleet cutover. No legacy
-reader, database scanner, compatibility path, or import command is added here.
-
 ## 21. Architectural invariants
 
 1. Explicit capture and Data Export import are separate lanes.
@@ -512,6 +509,5 @@ Initial milestones:
 5. Completeness reports and unknown-record preservation.
 6. User-supplied media path and privacy controls.
 7. Complete privacy deletion and parser reprocessing. **Complete.**
-8. Migration of legacy captures through the separate fleet cutover plan.
 
 Changes to acquisition authority, provider-session policy, or private-content handling require ADRs and coordinated workspace changesets.
