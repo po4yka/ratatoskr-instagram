@@ -8,7 +8,9 @@ The loopback product listener implements:
   and `GET /v1/capabilities`, which says whether the service takes one
   ([`data-export-import`](specs/data-export-import.md));
 - the read routes under `/v1/instagram`, for the user that Edge names in `x-ratatoskr-user-id`
-  ([`read-routes`](specs/read-routes.md)). Edge proxies only this prefix for a user.
+  ([`read-routes`](specs/read-routes.md)). Edge proxies only this prefix for a user;
+- `POST /internal/library/restatements`, on which Edge on the same host has one source stated again
+  ([`social-source-publishing`](specs/social-source-publishing.md#restatement)). No public path of Edge maps to it.
 
 Privacy deletion and parser reprocessing intentionally have no new HTTP mutation endpoint in this
 slice. Deletion stores atomically append canonical `social.source.removed.v1` outbox requests for

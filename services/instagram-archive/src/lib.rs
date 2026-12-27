@@ -31,6 +31,7 @@ pub mod deletion_acks;
 pub mod product;
 mod read_api;
 mod receipt;
+mod restatements;
 pub mod tasks;
 
 pub use product::product_router;

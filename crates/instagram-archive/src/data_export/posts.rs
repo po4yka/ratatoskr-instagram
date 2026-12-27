@@ -93,6 +93,54 @@ pub(super) async fn publish_due(
     failure.map_or(Ok(queued), Err)
 }
 
+/// Queues the present snapshot of one post again, and returns whether it did. A post that no portion
+/// took yet goes out with its portion. The digest that decides what is due stays as it is.
+///
+/// The caller checked the owner of `source_id`.
+pub(crate) async fn state_export_post(
+    transaction: &mut PgConnection,
+    source_id: Uuid,
+) -> Result<bool, ImportError> {
+    let row: Option<StatedRow> = sqlx::query_as(
+        "select e.user_ref, e.media_id, e.provider_id, p.canonical_url, e.body, e.observed_at,
+                s.archive_blob_ref
+         from instagram_archive.export_posts e
+         join instagram_archive.library_posts p on p.source_id = e.source_id
+         join instagram_archive.import_runs r on r.run_id = e.import_run_id
+         join instagram_archive.export_snapshots s on s.snapshot_id = r.snapshot_id
+         where e.source_id = $1 and e.published_digest is not null
+         for update of e",
+    )
+    .bind(source_id)
+    .fetch_optional(&mut *transaction)
+    .await
+    .map_err(query)?;
+    let Some((owner, media_id, provider_id, permalink, text, observed_at, archive)) = row else {
+        return Ok(false);
+    };
+    let post = ObservedPost {
+        owner,
+        media_id,
+        provider_id,
+        permalink,
+        text,
+        archive: decode_blob_ref(&archive)?,
+        observed_at,
+    };
+    post.append_fact(transaction, FactKind::Updated).await?;
+    Ok(true)
+}
+
+type StatedRow = (
+    Uuid,
+    Uuid,
+    String,
+    String,
+    Option<String>,
+    OffsetDateTime,
+    String,
+);
+
 type DueRow = (
     Uuid,
     Uuid,

@@ -7,7 +7,7 @@ Which source facts the service publishes, what they contain, and how the outbox 
 | Event | Trigger |
 |---|---|
 | `social.source.captured.v1` | A source is preserved for the first time |
-| `social.source.updated.v1` | The content of a published source changed, or an operation waits for the analysis of a captured text |
+| `social.source.updated.v1` | The content of a published source changed, an operation waits for the analysis of a captured text, or Edge asked for a [restatement](#restatement) |
 | `social.source.removed.v1` | A user removed the capture |
 | `platform.operation.reported.v1` | An operation report. See [capture-intake.md](capture-intake.md) |
 
@@ -58,6 +58,22 @@ The digest of a snapshot, of a capture and of a Data Export, is the SHA-256 of t
 - One function computes it from the snapshot. The digest depends on the post and the text, not on the time or the operation. A capture without a text has the `caption` `null`. Another text gives another digest, and the same text gives the same one.
 - A new observation with the same content therefore gives the same digest and publishes nothing.
 
+## Restatement
+
+`POST /internal/library/restatements` on the product listener states one unchanged source again. Edge calls it on the same host when the owner brings a deleted item back to the library, after `POST /internal/library/returns` of Knowledge. Knowledge kept nothing of the item and only consumes the fact. The body is `{"owner": "<user id>", "family": "social", "source_id": "<social_source_id>"}`, and an unknown member is refused.
+
+| Answer | Meaning |
+|---|---|
+| `200` `{"state":"stated"}` | One `social.source.updated.v1` with the present snapshot is in the outbox |
+| `200` `{"state":"unavailable"}` | The post of a data export waits for its first portion, so Knowledge never had it. The portion states it |
+| `404` `instagram.library.source_not_found` | The source is unknown, of another owner, or was removed. The three look the same |
+| `400` `instagram.library.invalid_request` | The body, or the family |
+| `503` `instagram.archive.unavailable` | The database failed. The caller tries again |
+
+- The fact is the ordinary one with a new event id. It names no operation. A capture without a text is stated too, because its ordinary fact goes out without one.
+- A second call states the source a second time. No source changes, and nothing becomes due or stops being due for a portion. A restatement does not count against the portion of the hour.
+- The route answers only a peer on this host. Any other peer gets the answer of an unknown route, and Edge does not proxy the path.
+
 ## Removals
 
 - Only library functions write a removal today. Planned: a route or a command that starts one.
@@ -87,4 +103,4 @@ The library can handle `knowledge.analysis.completed.v1` through the inbox. Plan
 - The same envelope id never creates a second link.
 - A completion after a tombstone is recorded as skipped and creates no link.
 
-Tests: `crates/instagram-archive/tests/publishing.rs`, `crates/instagram-archive/tests/publishing/item9.rs`, `crates/instagram-archive/tests/capture_text.rs`, `crates/instagram-archive/tests/snapshot_digest.rs`, `crates/instagram-archive/tests/messaging_tables.rs`, `crates/instagram-archive/tests/removal_ack.rs`, `services/instagram-archive/tests/nats_transport.rs`.
+Tests: `crates/instagram-archive/tests/publishing.rs`, `crates/instagram-archive/tests/publishing/item9.rs`, `crates/instagram-archive/tests/capture_text.rs`, `crates/instagram-archive/tests/snapshot_digest.rs`, `crates/instagram-archive/tests/messaging_tables.rs`, `crates/instagram-archive/tests/removal_ack.rs`, `services/instagram-archive/tests/nats_transport.rs`, `services/instagram-archive/tests/library_restatements.rs`.

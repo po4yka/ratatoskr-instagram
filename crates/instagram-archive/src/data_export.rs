@@ -30,6 +30,7 @@ pub use parser::{
     DATA_EXPORT_PARSER_ID, ParsedExport, ParsedExportRecord, ParserError, ParserWarning,
     UnknownExportEntry, UnknownExportRecord, parse_export,
 };
+pub(crate) use posts::state_export_post;
 pub use reconcile::CompletenessReport;
 pub use worker::{DataExportWorker, WorkerPass};
 

@@ -257,6 +257,11 @@ impl IntoResponse for Refusal {
     }
 }
 
+/// The answer while the database fails: the caller tries again.
+pub(crate) fn unavailable() -> Response {
+    Refusal::Unavailable.into_response()
+}
+
 /// An answer with a contract error envelope.
 pub(crate) fn envelope(
     status: StatusCode,
