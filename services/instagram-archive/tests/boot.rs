@@ -144,6 +144,12 @@ async fn serves_the_product_api_while_the_bus_is_down_and_is_not_ready() {
         http_get(api, "/v1/instagram/captures").is_some_and(|(status, _)| status < 500),
         "the product API answers while the bus is down"
     );
+    // Another peer gets a 404 here, so the process knows the address of its peer.
+    assert_eq!(
+        http_get(api, "/internal/library/restatements").map(|(status, _)| status),
+        Some(405),
+        "a caller on this host reaches the internal route"
+    );
 
     send_sigterm(&child);
     let exited = wait_with_timeout(&mut child, SHUTDOWN_TIMEOUT).expect("no spawn error");

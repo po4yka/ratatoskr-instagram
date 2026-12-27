@@ -16,6 +16,7 @@
 //! grammar; `78` (`EX_CONFIG`) configuration unreadable or invalid.
 
 use std::future::IntoFuture as _;
+use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
@@ -303,9 +304,13 @@ async fn serve_plane(
     stop: &CancellationToken,
     shutdown_timeout: Duration,
 ) -> Result<(), String> {
-    let server = axum::serve(listener, router)
-        .with_graceful_shutdown(stop.clone().cancelled_owned())
-        .into_future();
+    let server = axum::serve(
+        listener,
+        // The internal route answers only a peer on this host.
+        router.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(stop.clone().cancelled_owned())
+    .into_future();
     tokio::pin!(server);
     tokio::select! {
         result = &mut server => {

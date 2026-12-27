@@ -34,6 +34,7 @@ pub mod privacy_deletion;
 /// Social-source publishing: snapshot construction, transactional outbox
 /// appends, and what the outbox needs beside the relay of the runtime crate.
 pub mod publishing;
+mod restatement;
 pub mod telemetry;
 /// Local tombstones and `social.source.removed.v1` publication.
 pub mod tombstone;
@@ -55,6 +56,7 @@ pub use config::{
 pub use database::{Database, PersistenceError};
 pub use permalink::{CanonicalPermalink, PermalinkError, PermalinkKind};
 pub use publishing::{FactKind, PRODUCER_NAME, PublishError, SOCIAL_PLATFORM, source_identity};
+pub use restatement::{Restatement, RestatementError};
 pub use telemetry::{TelemetryError, TelemetryGuard, init_telemetry};
 pub use tombstone::{TombstoneError, TombstoneOutcome};
 

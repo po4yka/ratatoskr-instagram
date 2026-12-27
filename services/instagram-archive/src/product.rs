@@ -1,4 +1,5 @@
-//! The routes of the product listener: the read routes, and the receipt of a Data Export.
+//! The routes of the product listener: the read routes, the receipt of a Data Export, and the
+//! internal route that states a source again.
 
 use axum::Router;
 
@@ -15,5 +16,7 @@ pub fn product_router_with_data_exports(
     database: Database,
     data_exports: Option<DataExportStore>,
 ) -> Router {
-    crate::read_api::router(database).merge(crate::receipt::router(data_exports))
+    crate::read_api::router(database.clone())
+        .merge(crate::receipt::router(data_exports))
+        .merge(crate::restatements::router(database))
 }
